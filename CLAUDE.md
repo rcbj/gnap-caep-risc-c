@@ -16,13 +16,13 @@ auto done = client.finish_redirect(query, {started.pending_id});
 docker build --target test .
 ```
 
-That command is the suite. The demo image does not run it. Tests use an in-process stub on 127.0.0.1. They do not need a live authorization server. `tests/trust.cpp` covers the `tlsCa` chain, a forged leaf, the host name (with `tlsCa` and with the system roots), the mtls client certificate against a CertificateRequest naming another CA, and `trust_chain.py`.
+That command is the suite. The demo image does not run it. Tests use an in-process stub on 127.0.0.1. They do not need a live authorization server. The `test` and `build` stages install `git` and `ca-certificates` and clone `iya-pep-c` at `c4f2c3adbd704d3c5d567cecc4e304d3b09dc622` with FetchContent. A fetch that fails is left failed. The PEP tests do not skip. The AuthZEN corpus stays in `iya-pep-c`. `tests/trust.cpp` covers the `tlsCa` chain, a forged leaf, the host name (with `tlsCa` and with the system roots), the mtls client certificate against a CertificateRequest naming another CA, and `trust_chain.py`.
 
 ## Live test and nightly
 
 `python3 scripts/live_iya_sts.py` (host stdlib python3 and Docker; never CMake or a compiler on the host) starts a fresh iya-sts `main` in memory mode as container `iya-sts-live-gnap-caep-risc-c` on `LIVE_STS_PORT` (default 18527), copies the checkout to a scratch build context, builds the demo image, makes the client key and certificate with the image's openssl, runs `scripts/configure_iya_sts.py` on the host against that copy (which writes the trust chain; a `gnap_access_token` claim set refused as "not one of" is skipped, any other refusal fails), rebuilds the image (which bakes the chain in), checks the image's chain equals the saved one and that nothing else of `demo/generated` is in it, runs `gnap-caep-risc-c-live-demo` with `--network host` on `LIVE_DEMO_PORT` (default 18627) mounting only `client.key` and `client.crt` and with `TLS_CA_REFRESH=0`, signs in through `/authn-api` and `/gnap-api/approve`, emits `credential-change` then `session-revoked`, and checks `GET /live-status`. `IYA_STS_URL` and `IYA_STS_IMAGE` select an existing iya-sts or image. It never binds 3000, 8081 or 18481-18495. Always against a fresh iya-sts (a re-registered GNAP key is refused). Secrets reach `docker run` as `-e NAME` and are never printed; log lines name requests by fixed labels. `.github/workflows/nightly.yml` runs the unit image and the live script at 07:46 UTC (`46 7 * * *`).
 
-`/live-status` is `{signedIn, subject, receiver, events: [{type, jti}]}`, never tokens. The demo (not the library) ends cookie sessions by the grant id the receiver tracks, tracks every grant, and ends its one local session on a `session-revoked` that matched none (`remember` in `src/demo_main.cpp`).
+`/live-status` is `{signedIn, subject, receiver, events: [{type, jti}]}`, and a `pep` object when a PEP is configured (`mode`, `registered`, `holdsPolicy`, `policyCount`, `eventsReceived`, `syncToken`, `lastError`), never tokens. `subject` prefers the directory uid. The demo (not the library) ends cookie sessions by the grant id the receiver tracks, tracks every grant, and ends its one local session on a `session-revoked` that matched none (`remember` in `src/demo_main.cpp`).
 
 ## tlsCa, the iya-sts trust chain
 
@@ -32,10 +32,11 @@ That command is the suite. The demo image does not run it. Tests use an in-proce
 
 - `include/iya/gnap.hpp` the C++ classes
 - `include/iya_gnap.h` the C ABI
-- `src/` the only protocol implementation: JSON, HTTP/1.1, key proofs (mtls, httpsig, jwsd), the grant client, and one poll stream
-- `tests/` C cases plus one C++ smoke test, both linked to the `iya_gnap` library
-- `src/demo_main.cpp` the HTTP demo; `demo/gnap.json` the sample configuration
-- `scripts/configure_iya_sts.py` registers the app and writes the `tlsCa` chain; `scripts/redirects.py` and `scripts/trust_chain.py` support it; `scripts/live_iya_sts.py` is the live sign-in
+- `src/` the only protocol implementation: JSON, HTTP/1.1, key proofs (mtls, httpsig, jwsd), the grant client, one poll stream, and `src/pep.cpp` (the embedded PEP wiring; the engine is FetchContent `iya-pep-c`, not a copy)
+- `tests/` C cases, one C++ smoke test, and `tests/pep.cpp`, all linked to the `iya_gnap` library
+- `src/demo_main.cpp` the HTTP demo; `demo/gnap.json` the sample configuration (no `pep` section until `configure --pep`)
+- `docs/remote-pep.md` how the embedded PEP is configured and decided
+- `scripts/configure_iya_sts.py` registers the app, writes the `tlsCa` chain, and with `--pep` the PEP account, key, catalogue row and policy; `scripts/redirects.py` and `scripts/trust_chain.py` support it; `scripts/live_iya_sts.py` is the live sign-in and does not pass `--pep`
 
 ## Demo
 

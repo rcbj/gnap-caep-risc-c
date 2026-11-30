@@ -6,7 +6,10 @@
 #include "crypto.hpp"
 #include "json.hpp"
 
+#include "iya/pep.hpp"
+
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -38,6 +41,8 @@ struct FullConfig {
   bool has_ssf = false;
   std::string ssf_transmitter;
   int poll_interval_ms = 0;
+  bool add_subjects = true;
+  std::optional<iya::pep::Pep> pep;
 };
 
 FullConfig resolve_full(const std::string& json, const std::string& base_dir);

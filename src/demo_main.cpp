@@ -5,6 +5,7 @@
 
 #include "codec.hpp"
 #include "json.hpp"
+#include "pep.hpp"
 #include "url.hpp"
 #include "util.hpp"
 
@@ -43,7 +44,9 @@ using iya::gnap::b64url_encode;
 using iya::gnap::hostport_of;
 using iya::gnap::jstr_key;
 using iya::gnap::parse_absolute;
+using iya::gnap::pep_live_view;
 using iya::gnap::read_text_file_ok;
+using iya::gnap::subject_label;
 
 std::string lower_copy(std::string value) {
   for (char& c : value)
@@ -238,6 +241,8 @@ const char* reason_of(int status) {
   if (status == 302) return "Found";
   if (status == 303) return "See Other";
   if (status == 400) return "Bad Request";
+  if (status == 401) return "Unauthorized";
+  if (status == 403) return "Forbidden";
   if (status == 404) return "Not Found";
   return "Error";
 }
@@ -350,10 +355,26 @@ struct Demo {
     return "";
   }
 
-  void html(int fd, int status, const std::string& title, const std::string& body, const std::vector<Header>& extra) {
+  bool pep_configured() {
+    std::lock_guard<std::mutex> lock(session_mu);
+    return client && client->pep() != nullptr;
+  }
+
+  void html(int fd, int status, const std::string& title, const std::string& body, const std::vector<Header>& extra,
+            const Session* session = nullptr) {
+    std::string bar;
+    if (session != nullptr) {
+      std::string who = subject_label(session->person);
+      if (pep_configured()) {
+        bar += "<nav class=\"site-nav\"><a href=\"/\">Demo home</a><a href=\"/attribute-protected\">Attribute-protected</a>"
+               "<a href=\"/orders/42\">Order 42</a></nav>";
+      }
+      bar += "<details class=\"acct-menu\"><summary>" + html_escape(who) +
+             "</summary><form method=\"post\" action=\"/logout\"><button type=\"submit\">Sign out</button></form></details>";
+    }
     std::string page = "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<title>" + html_escape(title) +
-                       "</title>\n<link rel=\"stylesheet\" href=\"/styles.css\">\n</head>\n<body>\n<main>\n" + body +
-                       "\n</main>\n</body>\n</html>\n";
+                       "</title>\n<link rel=\"stylesheet\" href=\"/styles.css\">\n</head>\n<body>\n<header><div class=\"bar\">" +
+                       bar + "</div></header>\n<main>\n" + body + "\n</main>\n</body>\n</html>\n";
     std::vector<Header> headers = extra;
     bool typed = false;
     for (const auto& header : headers)
@@ -467,6 +488,8 @@ struct Demo {
           },
           interval);
       created->set_tls(tls);
+      created->use_pep(current->pep());
+      created->set_add_subjects(current->add_subjects());
       created->on("*", [this](const iya::gnap::SignalEvent& event) { remember(event); });
       created->start();
       created->track(tracked_id(grant), person.sub, person.email, person.sid);
@@ -516,13 +539,11 @@ struct Demo {
   void home(int fd, const Request& req) {
     Session opened;
     if (session_of(req, opened)) {
-      std::string who = opened.person.sub;
-      if (!opened.person.email.empty()) who = opened.person.email;
-      else if (!opened.person.name.empty()) who = opened.person.name;
+      std::string who = subject_label(opened.person);
       html(fd, 200, "Signed in",
-           "<h1>Signed in</h1><p>" + html_escape(who) +
+           "<h1>Signed in</h1><p>Signed in as " + html_escape(who) +
                "</p><form method=\"post\" action=\"/logout\"><button type=\"submit\">Sign out</button></form>",
-           {});
+           {}, &opened);
       return;
     }
     std::string error;
@@ -633,7 +654,8 @@ struct Demo {
         }
         rx = receiver.get();
       }
-      if (found && rx != nullptr && !session.grant.grant_id.empty()) rx->untrack(session.grant.grant_id);
+      std::string known = tracked_id(session.grant);
+      if (found && rx != nullptr && !known.empty()) rx->untrack(known);
       if (found && client) {
         try {
           std::lock_guard<std::mutex> lock(client_mu);
@@ -679,9 +701,7 @@ struct Demo {
     Json body = Json::object();
     body.set("signedIn", Json::boolean(signed_in));
     std::string who;
-    if (signed_in) {
-      who = !opened.person.email.empty() ? opened.person.email : !opened.person.name.empty() ? opened.person.name : opened.person.sub;
-    }
+    if (signed_in) who = subject_label(opened.person);
     body.set("subject", who.empty() ? Json::nul() : Json::str(who));
     Json events = Json::array();
     {
@@ -695,7 +715,76 @@ struct Demo {
       }
     }
     body.set("events", std::move(events));
+    iya::pep::Pep* pep = nullptr;
+    {
+      std::lock_guard<std::mutex> lock(session_mu);
+      if (client) pep = client->pep();
+    }
+    if (pep != nullptr) body.set("pep", pep_live_view(pep->GetStatus()));
     respond(fd, 200, "OK", "application/json", body.dump(), {{"Cache-Control", "no-store"}});
+  }
+
+  void pep_status(int fd, const Request& req) {
+    Session opened;
+    if (!session_of(req, opened)) {
+      respond(fd, 401, "Unauthorized", "application/json", "{\"error\":\"sign in first\"}",
+              {{"Cache-Control", "no-store"}});
+      return;
+    }
+    iya::pep::Pep* pep = nullptr;
+    {
+      std::lock_guard<std::mutex> lock(session_mu);
+      if (client) pep = client->pep();
+    }
+    Json body = Json::object();
+    Json policy = Json::object();
+    if (pep == nullptr) {
+      body.set("registered", Json::boolean(false));
+      body.set("mode", Json::nul());
+      policy.set("held", Json::boolean(false));
+    } else {
+      iya::pep::Status status = pep->GetStatus();
+      body.set("registered", Json::boolean(status.registered));
+      body.set("mode", Json::str(iya::pep::ModeName(status.mode)));
+      policy.set("held", Json::boolean(status.holds_policy));
+    }
+    body.set("policy", std::move(policy));
+    respond(fd, 200, "OK", "application/json", body.dump(), {{"Cache-Control", "no-store"}});
+  }
+
+  // A protected page is 401 until someone is signed in. Only a permit is 200; every PEP answer
+  // other than a permit, including unavailable, is 403.
+  void protected_page(int fd, const Request& req, const std::string& action, const std::string& type,
+                      const std::string& id, bool attribute) {
+    Session opened;
+    std::vector<Header> nostore = {{"Cache-Control", "no-store"}};
+    if (!session_of(req, opened)) {
+      html(fd, 401, "Sign in first", "<h1>Sign in first</h1><p>Sign in first</p>", nostore);
+      return;
+    }
+    Client* current = nullptr;
+    {
+      std::lock_guard<std::mutex> lock(session_mu);
+      current = client.get();
+    }
+    iya::pep::Decision decision = iya::pep::Decision::Unavailable("no pep section is configured");
+    if (current != nullptr) {
+      std::lock_guard<std::mutex> lock(client_mu);
+      decision = current->decide_grant(opened.grant, iya::pep::Access::Of(action, type, id));
+    }
+    int status = decision.HttpStatus();
+    std::string text;
+    if (attribute) {
+      text = decision.IsPermit() ? "The PEP permitted it: your attr1 is abc123." : "The PEP denied it.";
+    } else if (action == "read") {
+      text = decision.IsPermit() ? "The PEP permitted read." : "The PEP denied it.";
+    } else if (decision.IsPermit()) {
+      text = "The PEP permitted write.";
+    } else {
+      text = "The PEP denied write on order " + id + ".";
+    }
+    std::string why = status == 200 ? std::string() : "<p>" + html_escape(decision.why) + "</p>";
+    html(fd, status, text, "<h1>" + html_escape(text) + "</h1><p>" + html_escape(text) + "</p>" + why, nostore, &opened);
   }
 
   void static_file(int fd, const std::string& name, const std::string& type) {
@@ -743,6 +832,22 @@ struct Demo {
     }
     if (req.path == "/gnap/push" && req.method == "POST") {
       push(fd, req);
+      return;
+    }
+    if (req.path == "/attribute-protected") {
+      protected_page(fd, req, req.method == "GET" ? "read" : "write", "attribute-protected", "attribute-protected", true);
+      return;
+    }
+    const std::string orders = "/orders/";
+    if (req.path.compare(0, orders.size(), orders) == 0) {
+      std::string id = req.path.substr(orders.size());
+      if (!id.empty() && id.find('/') == std::string::npos) {
+        protected_page(fd, req, req.method == "GET" ? "read" : "write", "order", id, false);
+        return;
+      }
+    }
+    if (req.path == "/pep-status" && req.method == "GET") {
+      pep_status(fd, req);
       return;
     }
     html(fd, 404, "Not found", "<h1>Not found</h1>", {});

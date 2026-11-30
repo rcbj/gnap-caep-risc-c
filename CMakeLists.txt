@@ -30,6 +30,14 @@ include(CMakePackageConfigHelpers)
 find_package(OpenSSL REQUIRED)
 find_package(Threads REQUIRED)
 
+# The embedded PEP is iya-pep-c at this commit. A fetch that fails is left failed.
+include(FetchContent)
+FetchContent_Declare(iya_pep
+  GIT_REPOSITORY https://github.com/rcbj/iya-pep-c.git
+  GIT_TAG c4f2c3adbd704d3c5d567cecc4e304d3b09dc622)
+set(IYA_PEP_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+FetchContent_MakeAvailable(iya_pep)
+
 # Static or shared as BUILD_SHARED_LIBS says (static when it is unset).
 add_library(iya_gnap
   src/json.cpp
@@ -41,18 +49,23 @@ add_library(iya_gnap
   src/subject.cpp
   src/client.cpp
   src/receiver.cpp
+  src/pep.cpp
   src/c_api.cpp)
 add_library(iya::gnap ALIAS iya_gnap)
 target_include_directories(iya_gnap
   PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
          $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
   PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(iya_gnap PUBLIC OpenSSL::SSL OpenSSL::Crypto Threads::Threads)
+# INSTALL_INTERFACE names the imported target. iya_pep stays in its own export set,
+# which find_dependency(iya_pep) loads before this package's targets.
+target_link_libraries(iya_gnap PUBLIC OpenSSL::SSL OpenSSL::Crypto Threads::Threads
+  $<BUILD_INTERFACE:iya::pep> $<INSTALL_INTERFACE:iya::pep>)
 # The C++ headers need C++17; a consumer gets that from the target.
 target_compile_features(iya_gnap PUBLIC cxx_std_17)
 set_target_properties(iya_gnap PROPERTIES
   EXPORT_NAME gnap
   POSITION_INDEPENDENT_CODE ON
+  INSTALL_RPATH "$ORIGIN"
   VERSION ${PROJECT_VERSION}
   # 0.x: every minor version may break the ABI.
   SOVERSION ${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR})
@@ -128,4 +141,22 @@ foreach(name ${IYA_GNAP_TRUST_TESTS})
   set_tests_properties(${name} PROPERTIES WORKING_DIRECTORY ${CMAKE_SOURCE_DIR} TIMEOUT 180)
 endforeach()
 add_test(NAME CppSmoke COMMAND gnap_cpp_smoke)
+add_executable(gnap_pep_tests tests/pep.cpp tests/harness.cpp)
+target_include_directories(gnap_pep_tests PRIVATE tests src include)
+target_link_libraries(gnap_pep_tests PRIVATE iya_gnap)
+set(IYA_GNAP_PEP_TESTS
+  TestThePDPURLIsTheGrantEndpointsRealm
+  TestSubjectIDPrefersAccountThenUsernameThenPreferredThenSub
+  TestAddSubjectsDefaultsOnAndOnlyABoolean
+  TestTheAssertionKeyMustNotBeTheClientKey
+  TestDecideGrantDeniesAnEndedGrantWithoutAsking
+  TestLocalModeFailsClosedThenDecidesInProcess
+  TestTheReceiverAsksForThePolicyEventAndNamesTheApplication
+  TestAReusedStreamGetsThePolicyEventAdded
+  TestThePEPsStreamStateFollowsThePolls
+  TestCentralWithoutACacheDoesNotAskForThePolicyEvent)
+foreach(name ${IYA_GNAP_PEP_TESTS})
+  add_test(NAME ${name} COMMAND gnap_pep_tests ${name})
+  set_tests_properties(${name} PROPERTIES TIMEOUT 180)
+endforeach()
 endif()

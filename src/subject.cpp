@@ -220,6 +220,18 @@ Subject person_from_value(const Json& doc, const std::string& issuer, const std:
   if (const Json* name = claims.get("name"); name != nullptr && name->type == Type::String) person.name = name->text;
   if (const Json* sid = claims.get("sid"); sid != nullptr && sid->type == Type::String) person.sid = sid->text;
   else if (const Json* sid = claims.get("session_id"); sid != nullptr && sid->type == Type::String) person.sid = sid->text;
+  person.claims_json = claims.type == Type::Object ? claims.dump() : "{}";
+  if (const Json* preferred = claims.get("preferred_username");
+      preferred != nullptr && preferred->type == Type::String) {
+    person.preferred_username = preferred->text;
+  }
+  if (const Json* acr = claims.get("acr"); acr != nullptr && acr->type == Type::String) person.acr = acr->text;
+  if (const Json* amr = claims.get("amr"); amr != nullptr && amr->type == Type::Array) {
+    for (const auto& item : amr->arr)
+      if (item.type == Type::String) person.amr.push_back(item.text);
+  } else if (amr != nullptr && amr->type == Type::String && !amr->text.empty()) {
+    person.amr.push_back(amr->text);
+  }
   return person;
 }
 
