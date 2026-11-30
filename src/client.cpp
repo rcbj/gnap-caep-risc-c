@@ -11,8 +11,11 @@
 #include "codec.hpp"
 
 #include <cmath>
+#include <condition_variable>
 #include <cstdlib>
 #include <deque>
+#include <exception>
+#include <map>
 #include <mutex>
 #include <thread>
 
@@ -119,6 +122,20 @@ struct Client::Impl {
   std::vector<Pending> pending;
   std::vector<std::string> used;
   std::deque<std::string> revoked;
+  // Rotation is single-flight per grant (its manage URI and management token). The first caller
+  // rotates; a concurrent caller with the same grant waits for that one request and gets its
+  // result (or its error). Different grants rotate in parallel. A caller that starts after the
+  // rotation finished, still holding the old grant, sends the old management token, and the
+  // server's answer is what it gets: the application keeps the rotated grant where it keeps
+  // grants (see the README, Thread safety).
+  struct Flight {
+    std::mutex m;
+    std::condition_variable cv;
+    bool done = false;
+    Grant result;
+    std::exception_ptr error;
+  };
+  std::map<std::string, std::shared_ptr<Flight>> flights;
 };
 
 Client::Client(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
@@ -577,8 +594,12 @@ Pending remember_pending(Client::Impl& impl, const Json& answer, const std::stri
   return pending;
 }
 
-Pending match_pending(Client::Impl& impl, const std::string& digest, const std::string& interact_ref,
-                      const std::vector<std::string>& allowed, bool use_allow) {
+// Finds the grant in progress this finish belongs to and spends it, in ONE critical section:
+// the used-hash check, the match, the removal and the mark-used. Two threads finishing the same
+// interaction (a double-clicked link, a replayed redirect, a push racing the redirect) cannot both
+// pass the match, so one interaction finish gives exactly one grant.
+Pending take_pending(Client::Impl& impl, const std::string& digest, const std::string& interact_ref,
+                     const std::vector<std::string>& allowed, bool use_allow) {
   std::lock_guard<std::mutex> lock(impl.mu);
   for (const auto& used : impl.used)
     if (timing_equal(used, digest)) throw Error("validation", "this interaction finish was already used");
@@ -588,29 +609,20 @@ Pending match_pending(Client::Impl& impl, const std::string& digest, const std::
     std::string expected = interaction_hash(it->client_nonce, it->server_nonce, interact_ref, impl.config.grant_endpoint);
     if (!timing_equal(digest, expected)) continue;
     if (now - it->created_at > impl.config.transaction_ttl_sec * 1000) {
-      Pending expired = *it;
       impl.pending.erase(it);
       throw Error("validation", "the approval took too long; start again");
-      (void)expired;
     }
-    return *it;
+    Pending taken = *it;
+    impl.pending.erase(it);
+    impl.used.push_back(digest);
+    if (impl.used.size() > 1000) impl.used.erase(impl.used.begin());
+    return taken;
   }
   if (use_allow) throw Error("validation", "this finish is not a sign-in this browser started");
   throw Error("validation", "the interaction hash matches no grant in progress");
 }
 
-void consume_pending(Client::Impl& impl, const Pending& pending, const std::string& digest) {
-  std::lock_guard<std::mutex> lock(impl.mu);
-  std::vector<Pending> kept;
-  for (const auto& item : impl.pending)
-    if (item.id != pending.id) kept.push_back(item);
-  impl.pending = std::move(kept);
-  impl.used.push_back(digest);
-  if (impl.used.size() > 1000) impl.used.erase(impl.used.begin());
-}
-
-Finished finish_pending(Client::Impl& impl, const Pending& pending, const std::string& interact_ref, const std::string& digest) {
-  consume_pending(impl, pending, digest);
+Finished finish_pending(Client::Impl& impl, const Pending& pending, const std::string& interact_ref) {
   double due = 0;
   if (pending.continuation.has_wait) due = pending.created_at + pending.continuation.wait * 1000 - now_ms();
   if (due > 0) {
@@ -653,8 +665,8 @@ Finished finish_names_redirect(Client::Impl& impl, const std::map<std::string, s
     }
     throw Error("validation", "the finish redirect has no hash or interact_ref");
   }
-  Pending pending = match_pending(impl, digest, interact_ref, allowed, true);
-  return finish_pending(impl, pending, interact_ref, digest);
+  Pending pending = take_pending(impl, digest, interact_ref, allowed, true);
+  return finish_pending(impl, pending, interact_ref);
 }
 
 Client Client::from_json(const std::string& json, const std::string& base_dir) {
@@ -745,6 +757,26 @@ GrantResult Client::request_grant() {
   throw Error("protocol", "the grant response has neither an interaction nor an access token");
 }
 
+Grant Client::request_client_grant() {
+  discover(*impl_);
+  if (impl_->config.access.arr.empty()) throw Error("config", "access is required");
+  Json member = client_member(*impl_);
+  Json access_token = Json::object();
+  access_token.set("access", impl_->config.access);
+  Json body = Json::object();
+  body.set("access_token", std::move(access_token));
+  body.set("client", std::move(member));
+  Json answer = signed_json(impl_->config, "POST", impl_->config.grant_endpoint, &body, "");
+  remember_instance(*impl_, answer);
+  if (!has_token(answer)) {
+    throw Error("protocol", "the authorization server did not issue a client-only grant (it wanted an interaction, or "
+                            "the application is not allowed to skip one)");
+  }
+  Grant grant = grant_from(*impl_, answer, nullptr, nullptr);
+  if (grant.subject.present) throw Error("validation", "a client-only grant must not name a subject");
+  return grant;
+}
+
 Finished Client::finish_redirect(const std::string& query, const std::vector<std::string>& allowed_ids) {
   return finish_names_redirect(*impl_, finish_names(query), allowed_ids);
 }
@@ -767,8 +799,8 @@ Finished Client::finish_push_json(const std::string& json) {
     }
     throw Error("validation", "a push finish needs hash and interact_ref");
   }
-  Pending pending = match_pending(*impl_, digest->text, interact_ref->text, {}, false);
-  return finish_pending(*impl_, pending, interact_ref->text, digest->text);
+  Pending pending = take_pending(*impl_, digest->text, interact_ref->text, {}, false);
+  return finish_pending(*impl_, pending, interact_ref->text);
 }
 
 std::map<std::string, std::string> Client::proof_headers(const std::string& method, const std::string& url, const std::string* body,
@@ -787,13 +819,69 @@ Answer Client::call(const Grant& grant, const std::string& url, const std::strin
   return http_send(url, verb, headers, body, tls_of(impl_->config), "protocol");
 }
 
+namespace {
+
+std::string flight_key(const Grant& grant) { return grant.manage_uri + "\n" + grant.manage_token; }
+
+Grant rotate_now(Client::Impl& impl, const Grant& grant) {
+  Json answer = signed_json(impl.config, "POST", grant.manage_uri, nullptr, grant.manage_token);
+  if (!has_token(answer)) throw Error("protocol", "the rotation returned no access token");
+  Grant next = grant_from(impl, answer, &grant, nullptr);
+  if (!grant.bearer && next.bearer) throw Error("validation", "rotating a key-bound token returned a bearer token");
+  return next;
+}
+
+}  // namespace
+
 Grant Client::rotate(const Grant& grant) {
   if (!grant.has_manage) throw Error("protocol", "this access token has no manage URI");
   check_same_origin(impl_->config, grant.manage_uri, "manage.uri");
-  Json answer = signed_json(impl_->config, "POST", grant.manage_uri, nullptr, grant.manage_token);
-  if (!has_token(answer)) throw Error("protocol", "the rotation returned no access token");
-  Grant next = grant_from(*impl_, answer, &grant, nullptr);
-  if (!grant.bearer && next.bearer) throw Error("validation", "rotating a key-bound token returned a bearer token");
+  std::string key = flight_key(grant);
+  std::shared_ptr<Impl::Flight> flight;
+  bool leader = false;
+  {
+    std::lock_guard<std::mutex> lock(impl_->mu);
+    auto found = impl_->flights.find(key);
+    if (found != impl_->flights.end()) {
+      flight = found->second;
+    } else {
+      flight = std::make_shared<Impl::Flight>();
+      impl_->flights[key] = flight;
+      leader = true;
+    }
+  }
+  if (!leader) {
+    std::unique_lock<std::mutex> lock(flight->m);
+    flight->cv.wait(lock, [&flight] { return flight->done; });
+    if (flight->error) std::rethrow_exception(flight->error);
+    return flight->result;
+  }
+  Grant next;
+  try {
+    next = rotate_now(*impl_, grant);
+  } catch (...) {
+    {
+      std::lock_guard<std::mutex> lock(impl_->mu);
+      impl_->flights.erase(key);
+    }
+    {
+      std::lock_guard<std::mutex> lock(flight->m);
+      flight->error = std::current_exception();
+      flight->done = true;
+    }
+    flight->cv.notify_all();
+    throw;
+  }
+  {
+    std::lock_guard<std::mutex> lock(impl_->mu);
+    impl_->flights.erase(key);
+  }
+  {
+    std::lock_guard<std::mutex> lock(flight->m);
+    flight->result = next;
+    flight->done = true;
+  }
+  flight->cv.notify_all();
   return next;
 }
 

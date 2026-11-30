@@ -149,6 +149,9 @@ class Client {
   Config config() const;
   TlsOpt tls() const;
   GrantResult request_grant();
+  // A client-only grant (RFC 9635 section 1.6.2): no interaction and no subject, the application
+  // acting as itself. What a Shared Signals receiver polls with, never a person's grant.
+  Grant request_client_grant();
   Finished finish_redirect(const std::string& query, const std::vector<std::string>& allowed_ids);
   Finished finish_redirect_pairs(const std::vector<std::pair<std::string, std::string>>& pairs,
                                  const std::vector<std::string>& allowed_ids);

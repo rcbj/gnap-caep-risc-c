@@ -41,7 +41,7 @@ if(IYA_GNAP_PEP)
   include(FetchContent)
   FetchContent_Declare(iya_pep
     GIT_REPOSITORY https://github.com/rcbj/iya-pep-c.git
-    GIT_TAG eb8d751db27bb3b6d5bc244e2be7f57440a73209)
+    GIT_TAG 9050f9d652d465f3ec4d49af4bf5344376c20e5a)
   set(IYA_PEP_BUILD_TESTS OFF CACHE BOOL "" FORCE)
   FetchContent_MakeAvailable(iya_pep)
   set(IYA_GNAP_HAS_PEP 1)
@@ -164,6 +164,25 @@ foreach(name ${IYA_GNAP_TRUST_TESTS})
   set_tests_properties(${name} PROPERTIES WORKING_DIRECTORY ${CMAKE_SOURCE_DIR} TIMEOUT 180)
 endforeach()
 add_test(NAME CppSmoke COMMAND gnap_cpp_smoke)
+# The concurrency suite: threads released together at a barrier, many rounds each.
+add_executable(gnap_concurrency_tests tests/concurrency.cpp tests/harness.cpp)
+target_include_directories(gnap_concurrency_tests PRIVATE tests src include)
+target_link_libraries(gnap_concurrency_tests PRIVATE iya_gnap Threads::Threads)
+set(IYA_GNAP_CONCURRENCY_TESTS
+  concurrency_one_finish_one_grant
+  concurrency_many_users_sign_in
+  concurrency_rotate_single_flight
+  concurrency_track_untrack_same_person
+  concurrency_receiver_shared_state
+  concurrency_session_revoked_ends_only_that_person
+  concurrency_poll_versus_stop)
+foreach(name ${IYA_GNAP_CONCURRENCY_TESTS})
+  add_test(NAME ${name} COMMAND gnap_concurrency_tests ${name})
+  set_tests_properties(${name} PROPERTIES TIMEOUT 180)
+endforeach()
+# The demo, started as its own process against the stubs, with several cookie jars.
+add_test(NAME concurrency_demo_many_browsers COMMAND gnap_concurrency_tests concurrency_demo_many_browsers $<TARGET_FILE:gnap-demo>)
+set_tests_properties(concurrency_demo_many_browsers PROPERTIES TIMEOUT 180)
 if(IYA_GNAP_PEP)
 add_executable(gnap_pep_tests tests/pep.cpp tests/harness.cpp)
 target_include_directories(gnap_pep_tests PRIVATE tests src include)

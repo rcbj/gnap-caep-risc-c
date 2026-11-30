@@ -264,6 +264,9 @@ def application_fields(files, key_json, include_key):
     fields["gnapFinishUri"] = [files["finishUri"]]
     fields["gnapInteractionStartModes"] = files["interactionStart"]
     fields["gnapBearerTokens"] = "FALSE"
+    # The Shared Signals stream is polled with the application's own client-only grant, never a
+    # person's: iya-sts issues one without interaction only to an application marked this way.
+    fields["gnapSkipInteraction"] = "TRUE"
     if files.get("displayUri"):
         fields["gnapDisplayUri"] = files["displayUri"]
     fields["oauthAllowedScope"] = files["scopes"]
