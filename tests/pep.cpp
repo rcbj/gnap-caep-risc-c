@@ -149,12 +149,14 @@ struct HttpServer {
 
   void halt() {
     stop = true;
+    // shutdown() wakes accept(); the descriptor is closed and cleared only after the accept thread
+    // has been joined, so the two threads never touch listen_fd at once.
+    if (listen_fd >= 0) ::shutdown(listen_fd, SHUT_RDWR);
+    if (accept_thread.joinable()) accept_thread.join();
     if (listen_fd >= 0) {
-      ::shutdown(listen_fd, SHUT_RDWR);
       ::close(listen_fd);
       listen_fd = -1;
     }
-    if (accept_thread.joinable()) accept_thread.join();
     std::vector<std::thread> mine;
     {
       std::lock_guard<std::mutex> lock(mu);

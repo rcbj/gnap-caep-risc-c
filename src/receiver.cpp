@@ -12,10 +12,13 @@
 #include "iya/pep.hpp"
 #endif
 
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -82,6 +85,14 @@ std::string clip(const std::string& value, size_t max) {
 
 }  // namespace
 
+// Thread safety. transmitter, on_end, headers, end_on, interval and max_events are set in the
+// constructor and never change. Everything else that more than one thread touches is under mu:
+// the index, the configuration, the keys, the stream, the events, acks and errors, the handlers,
+// TLS, the description, the subject sets and the PEP stream state. mu is never held across an
+// HTTP call or a callback. gate serialises polls; life serialises start and stop. Add and Remove
+// Subject for one subject run under that subject's own lock (subject_locks), and each run
+// reconciles against the index as it is then, so concurrent track and untrack of the same person
+// leave the stream subscribed exactly when somebody is still tracked.
 struct SignalsReceiver::Impl {
   std::string transmitter;
   SignalsReceiver::EndFn on_end;
@@ -103,17 +114,19 @@ struct SignalsReceiver::Impl {
   TlsOpt tls;
   std::mutex mu;
   std::mutex gate;
+  std::mutex life;
+  std::map<std::string, std::shared_ptr<std::mutex>> subject_locks;
   std::condition_variable cv;
   bool stop = false;
   bool entered = false;
   std::thread worker;
   bool started = false;
 #if IYA_GNAP_HAS_PEP
-  iya::pep::Pep* pep = nullptr;
+  std::atomic<iya::pep::Pep*> pep{nullptr};
   iya::pep::EventStream pep_stream_state = iya::pep::EventStream::None;
   bool has_pep_stream_state = false;
 #endif
-  bool add_subjects = true;
+  std::atomic<bool> add_subjects{true};
   std::string description;
   std::set<std::string> reported;
   std::set<std::string> added;
@@ -123,6 +136,7 @@ struct SignalsReceiver::Impl {
   ~Impl() { stop_join(); }
 
   void stop_join() {
+    std::lock_guard<std::mutex> life_lock(life);
     {
       std::lock_guard<std::mutex> lock(mu);
       stop = true;
@@ -131,6 +145,16 @@ struct SignalsReceiver::Impl {
     if (worker.joinable()) worker.join();
     started = false;
     note_down();
+  }
+
+  Json config_copy() {
+    std::lock_guard<std::mutex> lock(mu);
+    return config;
+  }
+
+  Json stream_copy() {
+    std::lock_guard<std::mutex> lock(mu);
+    return stream;
   }
 
   Answer call(const std::string& method, const std::string& url, const Json* body) {
@@ -180,6 +204,7 @@ struct SignalsReceiver::Impl {
           if (jstr(&item) == kPollDelivery) found = true;
         if (!found) throw Error("ssf", "the transmitter does not offer poll delivery (RFC 8936)");
       }
+      std::lock_guard<std::mutex> lock(mu);
       config = parsed;
       has_config = true;
       return;
@@ -188,8 +213,13 @@ struct SignalsReceiver::Impl {
   }
 
   std::vector<Json> jwks(bool force) {
-    if (!force && !keys.empty() && now_ms() - keys_at < 3600000) return keys;
-    Answer answer = call("GET", jstr_key(config, "jwks_uri"), nullptr);
+    std::string uri;
+    {
+      std::lock_guard<std::mutex> lock(mu);
+      if (!force && !keys.empty() && now_ms() - keys_at < 3600000) return keys;
+      uri = jstr_key(config, "jwks_uri");
+    }
+    Answer answer = call("GET", uri, nullptr);
     Json parsed;
     try {
       parsed = Json::parse(answer.body);
@@ -203,6 +233,7 @@ struct SignalsReceiver::Impl {
     std::vector<Json> next;
     for (const auto& item : parsed.get("keys")->arr)
       if (item.type == Type::Object) next.push_back(item);
+    std::lock_guard<std::mutex> lock(mu);
     keys = next;
     keys_at = now_ms();
     return keys;
@@ -210,9 +241,10 @@ struct SignalsReceiver::Impl {
 
 #if IYA_GNAP_HAS_PEP
   void note_pep(iya::pep::EventStream state) {
-    if (pep == nullptr) return;
+    iya::pep::Pep* target = pep.load();
+    if (target == nullptr) return;
     try {
-      pep->SetEventStream(state);
+      target->SetEventStream(state);
     } catch (const std::exception& err) {
       std::fprintf(stderr, "ssf: the PEP did not take the stream state: %s\n", err.what());
     }
@@ -224,8 +256,14 @@ struct SignalsReceiver::Impl {
   }
 
   void note_restored() {
-    if (pep == nullptr || !has_pep_stream_state) return;
-    note_pep(pep_stream_state);
+    if (pep.load() == nullptr) return;
+    iya::pep::EventStream state;
+    {
+      std::lock_guard<std::mutex> lock(mu);
+      if (!has_pep_stream_state) return;
+      state = pep_stream_state;
+    }
+    note_pep(state);
   }
 #else
   void note_down() {}
@@ -253,8 +291,13 @@ struct SignalsReceiver::Impl {
     auto requested = string_list(stream_doc.get("events_requested"));
     if (!requested) requested = string_list(stream_doc.get("events_delivered"));
     if (!requested) return stream_doc;
+    std::vector<std::string> wanted;
+    {
+      std::lock_guard<std::mutex> lock(mu);
+      wanted = events;
+    }
     std::vector<std::string> missing;
-    for (const auto& event : events)
+    for (const auto& event : wanted)
       if (!contains_string(*requested, event)) missing.push_back(event);
     if (missing.empty()) return stream_doc;
     std::string stream_id = jstr_key(stream_doc, "stream_id");
@@ -288,10 +331,10 @@ struct SignalsReceiver::Impl {
     return stream_doc;
   }
 
-  bool subject_of_tracked(const Tracked& session, Json& out) const {
+  static bool subject_of_tracked(const Tracked& session, const std::string& issuer_in, Json& out) {
     std::string person = trim_copy(session.person);
     if (!person.empty()) {
-      std::string issuer = trim_copy(jstr_key(config, "issuer"));
+      std::string issuer = trim_copy(issuer_in);
       if (issuer.empty()) return false;
       out = Json::object();
       out.set("format", Json::str("iss_sub"));
@@ -308,90 +351,134 @@ struct SignalsReceiver::Impl {
     return false;
   }
 
-  void add_subject(const Json& subject, const char* what) {
-    if (!add_subjects) return;
-    std::string endpoint = jstr_key(config, "add_subject_endpoint");
-    std::string stream_id = jstr_key(stream, "stream_id");
-    if (endpoint.empty() || stream_id.empty()) return;
+  // Brings the stream's subscription for one subject in line with the index: added while
+  // somebody tracked (or the application) has it, removed once nobody has. Runs under that
+  // subject's own lock, so for one subject only one Add or Remove Subject is in flight, and the
+  // last run sees the last track or untrack. Different subjects run in parallel.
+  void reconcile(const Json& subject, const char* what) {
+    if (!add_subjects.load()) return;
     std::string key = subject.dump();
+    std::shared_ptr<std::mutex> one;
     {
       std::lock_guard<std::mutex> lock(mu);
-      if (reported.count(key)) return;
-      reported.insert(key);
+      auto& slot = subject_locks[key];
+      if (!slot) slot = std::make_shared<std::mutex>();
+      one = slot;
     }
-    std::string format = jstr_key(subject, "format");
-    Json body = Json::object();
-    body.set("stream_id", Json::str(stream_id));
-    body.set("subject", subject);
-    body.set("verified", Json::boolean(true));
-    try {
-      Answer answer = call("POST", endpoint, &body);
-      if (answer.status == 200 || answer.status == 201 || answer.status == 204) {
-        std::lock_guard<std::mutex> lock(mu);
-        added.insert(key);
-        return;
-      }
-      std::fprintf(stderr, "ssf: Add Subject (%s) for %s on stream %s answered %d: %s\n", format.c_str(), what,
-                   stream_id.c_str(), answer.status, clip(answer.body, 300).c_str());
-    } catch (const std::exception& err) {
-      std::fprintf(stderr, "ssf: Add Subject (%s) for %s on stream %s failed: %s\n", format.c_str(), what, stream_id.c_str(),
-                   err.what());
+    {
+      std::lock_guard<std::mutex> subject_lock(*one);
+      reconcile_locked(subject, key, what);
     }
+    std::lock_guard<std::mutex> lock(mu);
+    auto found = subject_locks.find(key);
+    // Ours and the map's: nobody else holds or waits for this subject's lock.
+    if (found != subject_locks.end() && found->second.use_count() == 2) subject_locks.erase(found);
   }
 
-  void subject_added(const Tracked& session) {
-    if (!add_subjects) return;
-    Json subject;
-    if (!subject_of_tracked(session, subject)) return;
-    add_subject(subject, "a signed-in person");
-  }
-
-  void subject_gone(const Tracked& session) {
-    if (!add_subjects) return;
-    Json subject;
-    if (!subject_of_tracked(session, subject)) return;
-    std::string key = subject.dump();
-    if (!application_key.empty() && key == application_key) return;
-    std::string endpoint;
+  void reconcile_locked(const Json& subject, const std::string& key, const char* what) {
+    bool want = false;
+    bool have = false;
+    bool tried = false;
+    std::string add_endpoint;
+    std::string remove_endpoint;
     std::string stream_id;
-    std::string format = jstr_key(subject, "format");
     {
       std::lock_guard<std::mutex> lock(mu);
-      if (!added.count(key)) return;
+      std::string issuer = jstr_key(config, "issuer");
+      want = !application_key.empty() && key == application_key;
       for (const auto& other : index) {
+        if (want) break;
         Json theirs;
-        if (subject_of_tracked(other, theirs) && theirs.dump() == key) return;
+        if (subject_of_tracked(other, issuer, theirs) && theirs.dump() == key) want = true;
       }
-      added.erase(key);
-      reported.erase(key);
-      endpoint = jstr_key(config, "remove_subject_endpoint");
+      have = added.count(key) != 0;
+      tried = reported.count(key) != 0;
+      add_endpoint = jstr_key(config, "add_subject_endpoint");
+      remove_endpoint = jstr_key(config, "remove_subject_endpoint");
       stream_id = jstr_key(stream, "stream_id");
+      if (!want && !have && tried) reported.erase(key);
     }
-    if (endpoint.empty() || stream_id.empty()) return;
-    Json body = Json::object();
-    body.set("stream_id", Json::str(stream_id));
-    body.set("subject", subject);
-    try {
-      Answer answer = call("POST", endpoint, &body);
-      if (answer.status == 200 || answer.status == 204) return;
-      std::fprintf(stderr, "ssf: Remove Subject (%s) for a signed-out person on stream %s answered %d: %s\n", format.c_str(),
-                   stream_id.c_str(), answer.status, clip(answer.body, 300).c_str());
-    } catch (const std::exception& err) {
-      std::fprintf(stderr, "ssf: Remove Subject (%s) for a signed-out person on stream %s failed: %s\n", format.c_str(),
-                   stream_id.c_str(), err.what());
+    // Before start there is no stream; start() reconciles everybody tracked by then.
+    if (stream_id.empty()) return;
+    std::string format = jstr_key(subject, "format");
+    if (want && !have) {
+      // A refused Add Subject is not retried for the same subject while it stays tracked.
+      if (tried || add_endpoint.empty()) return;
+      {
+        std::lock_guard<std::mutex> lock(mu);
+        reported.insert(key);
+      }
+      Json body = Json::object();
+      body.set("stream_id", Json::str(stream_id));
+      body.set("subject", subject);
+      body.set("verified", Json::boolean(true));
+      try {
+        Answer answer = call("POST", add_endpoint, &body);
+        if (answer.status == 200 || answer.status == 201 || answer.status == 204) {
+          std::lock_guard<std::mutex> lock(mu);
+          added.insert(key);
+          return;
+        }
+        std::fprintf(stderr, "ssf: Add Subject (%s) for %s on stream %s answered %d: %s\n", format.c_str(), what,
+                     stream_id.c_str(), answer.status, clip(answer.body, 300).c_str());
+      } catch (const std::exception& err) {
+        std::fprintf(stderr, "ssf: Add Subject (%s) for %s on stream %s failed: %s\n", format.c_str(), what,
+                     stream_id.c_str(), err.what());
+      }
+      return;
+    }
+    if (!want && have) {
+      {
+        std::lock_guard<std::mutex> lock(mu);
+        added.erase(key);
+        reported.erase(key);
+      }
+      if (remove_endpoint.empty()) return;
+      Json body = Json::object();
+      body.set("stream_id", Json::str(stream_id));
+      body.set("subject", subject);
+      try {
+        Answer answer = call("POST", remove_endpoint, &body);
+        if (answer.status == 200 || answer.status == 204) return;
+        std::fprintf(stderr, "ssf: Remove Subject (%s) for a signed-out person on stream %s answered %d: %s\n",
+                     format.c_str(), stream_id.c_str(), answer.status, clip(answer.body, 300).c_str());
+      } catch (const std::exception& err) {
+        std::fprintf(stderr, "ssf: Remove Subject (%s) for a signed-out person on stream %s failed: %s\n",
+                     format.c_str(), stream_id.c_str(), err.what());
+      }
     }
   }
+
+  void reconcile_session(const Tracked& session, const char* what) {
+    if (!add_subjects.load()) return;
+    Json subject;
+    std::string issuer;
+    {
+      std::lock_guard<std::mutex> lock(mu);
+      issuer = jstr_key(config, "issuer");
+    }
+    if (!subject_of_tracked(session, issuer, subject)) return;
+    reconcile(subject, what);
+  }
+
+  void subject_added(const Tracked& session) { reconcile_session(session, "a signed-in person"); }
+
+  void subject_gone(const Tracked& session) { reconcile_session(session, "a signed-out person"); }
 
   void add_application() {
 #if IYA_GNAP_HAS_PEP
-    if (!add_subjects || pep == nullptr) return;
-    std::string application = pep->Config().application;
+    iya::pep::Pep* target = pep.load();
+    if (!add_subjects.load() || target == nullptr) return;
+    std::string application = target->Config().application;
     if (application.empty()) return;
     Json subject = Json::object();
     subject.set("format", Json::str("opaque"));
     subject.set("id", Json::str(application));
-    application_key = subject.dump();
-    add_subject(subject, "the application its PEP hears about");
+    {
+      std::lock_guard<std::mutex> lock(mu);
+      application_key = subject.dump();
+    }
+    reconcile(subject, "the application its PEP hears about");
 #endif
   }
 
@@ -405,7 +492,14 @@ struct SignalsReceiver::Impl {
   }
 
   void ensure_stream() {
-    std::string endpoint = jstr_key(config, "configuration_endpoint");
+    std::string endpoint = jstr_key(config_copy(), "configuration_endpoint");
+    std::vector<std::string> wanted;
+    std::string about;
+    {
+      std::lock_guard<std::mutex> lock(mu);
+      wanted = events;
+      about = description;
+    }
     Answer answer = call("GET", endpoint, nullptr);
     if (answer.status == 200) {
       Json parsed;
@@ -424,7 +518,9 @@ struct SignalsReceiver::Impl {
         if (item->type != Type::Object || jstr_key(*item, "stream_id").empty()) continue;
         const Json* delivery = item->get("delivery");
         if (delivery != nullptr && jstr_key(*delivery, "method") == kPollDelivery) {
-          stream = with_requested_events(*item, endpoint);
+          Json found = with_requested_events(*item, endpoint);
+          std::lock_guard<std::mutex> lock(mu);
+          stream = std::move(found);
           has_stream = true;
           return;
         }
@@ -438,9 +534,9 @@ struct SignalsReceiver::Impl {
     delivery.set("method", Json::str(kPollDelivery));
     payload.set("delivery", std::move(delivery));
     Json events_json = Json::array();
-    for (const auto& item : events) events_json.push(Json::str(item));
+    for (const auto& item : wanted) events_json.push(Json::str(item));
     payload.set("events_requested", std::move(events_json));
-    if (!description.empty()) payload.set("description", Json::str(description));
+    if (!about.empty()) payload.set("description", Json::str(about));
     Answer created_answer = call("POST", endpoint, &payload);
     Json created;
     try {
@@ -453,6 +549,7 @@ struct SignalsReceiver::Impl {
       throw Error("ssf", "creating a stream at " + endpoint + " answered " + std::to_string(created_answer.status) + ": " +
                              clip(created_answer.body, 300));
     }
+    std::lock_guard<std::mutex> lock(mu);
     stream = created;
     has_stream = true;
   }
@@ -489,6 +586,8 @@ struct SignalsReceiver::Impl {
   }
 
   void handle(const std::string& jti, const std::string& token) {
+    Json config = config_copy();
+    Json stream = stream_copy();
     std::vector<Json> published = jwks(false);
     JwsParts verified;
     try {
@@ -588,6 +687,7 @@ struct SignalsReceiver::Impl {
   }
 
   bool poll_now() {
+    Json stream = stream_copy();
     const Json* delivery = stream.get("delivery");
     std::string url = delivery == nullptr ? "" : jstr_key(*delivery, "endpoint_url");
     std::vector<std::string> ack_now;
@@ -716,24 +816,30 @@ void SignalsReceiver::on(const std::string& type, EventFn fn) {
 }
 
 void SignalsReceiver::start() {
+  std::lock_guard<std::mutex> life_lock(impl_->life);
   if (impl_->started) return;
   impl_->discover();
   impl_->jwks(true);
   impl_->ensure_stream();
-  const Json* delivery = impl_->stream.get("delivery");
+  Json stream = impl_->stream_copy();
+  const Json* delivery = stream.get("delivery");
   if (delivery == nullptr || jstr_key(*delivery, "endpoint_url").empty()) {
     throw Error("ssf", "the stream has no poll endpoint_url");
   }
 #if IYA_GNAP_HAS_PEP
-  if (impl_->pep != nullptr) {
-    auto delivered = impl_->carries(impl_->stream, "events_delivered");
-    auto requested = impl_->carries(impl_->stream, "events_requested");
+  if (impl_->pep.load() != nullptr) {
+    auto delivered = impl_->carries(stream, "events_delivered");
+    auto requested = impl_->carries(stream, "events_requested");
     bool carried = true;
     if (delivered) carried = *delivered;
     else if (requested) carried = *requested;
-    impl_->pep_stream_state = carried ? iya::pep::EventStream::Requested : iya::pep::EventStream::Excluded;
-    impl_->has_pep_stream_state = true;
-    impl_->note_pep(impl_->pep_stream_state);
+    iya::pep::EventStream state = carried ? iya::pep::EventStream::Requested : iya::pep::EventStream::Excluded;
+    {
+      std::lock_guard<std::mutex> lock(impl_->mu);
+      impl_->pep_stream_state = state;
+      impl_->has_pep_stream_state = true;
+    }
+    impl_->note_pep(state);
   }
 #endif
   impl_->add_application();
@@ -780,8 +886,11 @@ void SignalsReceiver::use_pep(iya::pep::Pep* pep) {
     return;
   }
   impl_->pep = pep;
-  if (!contains_string(impl_->events, iya::pep::kPoliciesChangedEvent)) {
-    impl_->events.emplace_back(iya::pep::kPoliciesChangedEvent);
+  {
+    std::lock_guard<std::mutex> lock(impl_->mu);
+    if (!contains_string(impl_->events, iya::pep::kPoliciesChangedEvent)) {
+      impl_->events.emplace_back(iya::pep::kPoliciesChangedEvent);
+    }
   }
   on(iya::pep::kPoliciesChangedEvent, [pep](const SignalEvent& signal) {
     try {
@@ -836,10 +945,10 @@ void SignalsReceiver::track(const std::string& local_id, const std::string& pers
 }
 
 void SignalsReceiver::verify_stream(const std::string& state) {
-  std::string endpoint = jstr_key(impl_->config, "verification_endpoint");
+  std::string endpoint = jstr_key(impl_->config_copy(), "verification_endpoint");
   if (endpoint.empty()) throw Error("ssf", "the transmitter publishes no verification_endpoint");
   Json body = Json::object();
-  body.set("stream_id", Json::str(jstr_key(impl_->stream, "stream_id")));
+  body.set("stream_id", Json::str(jstr_key(impl_->stream_copy(), "stream_id")));
   if (!state.empty()) body.set("state", Json::str(state));
   Answer answer = impl_->call("POST", endpoint, &body);
   if (answer.status != 200 && answer.status != 204) {
@@ -847,6 +956,9 @@ void SignalsReceiver::verify_stream(const std::string& state) {
   }
 }
 
-std::string SignalsReceiver::stream_id() const { return jstr_key(impl_->stream, "stream_id"); }
+std::string SignalsReceiver::stream_id() const {
+  std::lock_guard<std::mutex> lock(impl_->mu);
+  return jstr_key(impl_->stream, "stream_id");
+}
 
 }  // namespace iya::gnap

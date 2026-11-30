@@ -1,6 +1,9 @@
-# `docker build --target test .` runs the suite in this image.
+# `docker build --target test .` runs the suite in this image, then the same
+# suite built with ThreadSanitizer (tests/tsan.sh). TSAN=required (CI) fails
+# the build where TSan cannot run; the default skips it out loud.
 # The demo image below does not run it.
 FROM debian:bookworm AS test
+ARG TSAN=auto
 # python3 and openssl run scripts/trust_chain.py in tests/trust.cpp.
 RUN apt-get update && apt-get install -y --no-install-recommends build-essential cmake pkg-config libssl-dev ca-certificates git python3 openssl && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
@@ -24,6 +27,12 @@ RUN cmake -S . -B build-nopep -DIYA_GNAP_PEP=OFF \
     && grep -q '#define IYA_GNAP_HAS_PEP 0' build-nopep/generated/include/iya/gnap_features.h
 # The installed package, static and shared, consumed through find_package.
 RUN sh tests/package/check.sh iya_gnap iya_gnap IYA_GNAP
+# The suite again, built with ThreadSanitizer, with the embedded PEP.
+RUN cmake -S . -B /tmp/build-tsan -DIYA_GNAP_PEP=ON -DCMAKE_BUILD_TYPE=Debug \
+      "-DCMAKE_C_FLAGS=-fsanitize=thread -g -O1" "-DCMAKE_CXX_FLAGS=-fsanitize=thread -g -O1" \
+      -DCMAKE_EXE_LINKER_FLAGS=-fsanitize=thread -DCMAKE_SHARED_LINKER_FLAGS=-fsanitize=thread \
+    && cmake --build /tmp/build-tsan -j \
+    && TSAN=$TSAN sh tests/tsan.sh /tmp/build-tsan
 
 FROM debian:bookworm AS build
 RUN apt-get update && apt-get install -y --no-install-recommends build-essential cmake pkg-config libssl-dev ca-certificates git && rm -rf /var/lib/apt/lists/*

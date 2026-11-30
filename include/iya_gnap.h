@@ -80,6 +80,9 @@ iya_gnap_grant *iya_gnap_finish_redirect_pairs(iya_gnap_client *client, const ch
 iya_gnap_grant *iya_gnap_finish_push_json(iya_gnap_client *client, const char *json, iya_gnap_error *err);
 iya_gnap_grant *iya_gnap_rotate(iya_gnap_client *client, const iya_gnap_grant *grant, iya_gnap_error *err);
 int iya_gnap_revoke(iya_gnap_client *client, const iya_gnap_grant *grant, iya_gnap_error *err);
+/* A client-only grant (RFC 9635 section 1.6.2): no interaction and no subject. What a Shared
+   Signals receiver polls with; never poll with a person's grant. */
+iya_gnap_grant *iya_gnap_request_client_grant(iya_gnap_client *client, iya_gnap_error *err);
 iya_gnap_grant *iya_gnap_ensure_fresh(iya_gnap_client *client, const iya_gnap_grant *grant, iya_gnap_error *err);
 int iya_gnap_call(iya_gnap_client *client, const iya_gnap_grant *grant, const char *method, const char *url,
                   int *status, char **body, iya_gnap_error *err);
@@ -104,6 +107,8 @@ int iya_gnap_receiver_poll(iya_gnap_receiver *receiver, iya_gnap_error *err);
 int iya_gnap_receiver_track(iya_gnap_receiver *receiver, const char *local_id, const char *person, const char *email,
                             const char *idp_session, iya_gnap_error *err);
 int iya_gnap_receiver_verify(iya_gnap_receiver *receiver, const char *state, iya_gnap_error *err);
+/* The stream id ("" before start). The pointer is owned by the receiver handle and stays valid
+   until iya_gnap_receiver_free, whichever thread asks; do not free it. */
 const char *iya_gnap_receiver_stream_id(const iya_gnap_receiver *receiver);
 void iya_gnap_receiver_free(iya_gnap_receiver *receiver);
 

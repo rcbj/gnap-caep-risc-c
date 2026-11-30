@@ -4,6 +4,7 @@
 #include "harness.h"
 
 #include "codec.hpp"
+#include "iya/gnap.hpp"
 #include "json.hpp"
 
 #include <openssl/bn.h>
@@ -26,6 +27,8 @@
 
 #include <atomic>
 #include <cctype>
+#include <chrono>
+#include <set>
 #include <cstring>
 #include <functional>
 #include <ctime>
@@ -62,6 +65,17 @@ struct Behavior {
   std::string aud = "instance-1";
   std::string sub = "user-1";
   std::string iss_sub;
+  // Spend a management token when it rotates (the real server's behaviour): a second rotation
+  // with the same token is refused.
+  bool strict_manage = false;
+  // How long a rotation takes, so concurrent rotations of one grant overlap.
+  int rotate_delay_ms = 0;
+};
+
+// One grant request that asked for an interaction: what the stub needs to send the browser back.
+struct Interaction {
+  std::string client_nonce;
+  std::string finish_uri;
 };
 
 std::string lower_copy(std::string value) {
@@ -298,11 +312,16 @@ struct Auth {
   std::mutex mu;
   std::vector<Seen> seen;
   Behavior behavior;
+  std::map<std::string, Interaction> interactions;
+  int interaction_count = 0;
+  // The live management token of each grant, in strict_manage mode.
+  std::map<std::string, std::string> manage_tokens;
+  int manage_seq = 1;
 };
 
 Auth* auth = nullptr;
 
-std::string id_token(Auth* state, const std::string& aud, const std::string& sub) {
+std::string id_token(Auth* state, const std::string& aud, const std::string& sub, const std::string& sid = "sess-1") {
   long now = static_cast<long>(std::time(nullptr));
   Json header = Json::object();
   header.set("alg", Json::str("RS256"));
@@ -315,7 +334,7 @@ std::string id_token(Auth* state, const std::string& aud, const std::string& sub
   payload.set("iat", Json::integer(now));
   payload.set("iss", Json::str(state->base));
   payload.set("name", Json::str("Ada"));
-  payload.set("sid", Json::str("sess-1"));
+  payload.set("sid", Json::str(sid));
   payload.set("sub", Json::str(sub));
   return sign_rs256(state->id_key, header.dump(), payload.dump());
 }
@@ -549,10 +568,45 @@ std::string handle_auth(Auth* state, const std::string& method, const std::strin
     return response_of(200, doc.dump(), "application/json");
   }
   if (path == "/gnap" && method == "POST") {
+    Json request = Json::object();
+    try {
+      request = Json::parse(body.empty() ? "{}" : body);
+    } catch (...) {
+    }
+    const Json* interact = request.type == Type::Object ? request.get("interact") : nullptr;
+    if (interact == nullptr || interact->type != Type::Object) {
+      // A client-only grant (no interaction, no subject): the application acting as itself. Its
+      // access token is the one the transmitter stub accepts.
+      Json token = Json::object();
+      token.set("expires_in", Json::integer(3600));
+      Json manage_token = Json::object();
+      manage_token.set("value", Json::str("manage-app"));
+      Json manage = Json::object();
+      manage.set("access_token", std::move(manage_token));
+      manage.set("uri", Json::str(state->base + "/token/app"));
+      token.set("manage", std::move(manage));
+      token.set("value", Json::str("app-token"));
+      Json doc = Json::object();
+      doc.set("access_token", std::move(token));
+      doc.set("instance_id", Json::str("instance-1"));
+      return response_of(200, doc.dump(), "application/json");
+    }
+    std::string interaction_id;
+    {
+      const Json* finish_doc = interact->get("finish");
+      std::lock_guard<std::mutex> lock(state->mu);
+      interaction_id = std::to_string(++state->interaction_count);
+      Interaction pending;
+      if (finish_doc != nullptr && finish_doc->type == Type::Object) {
+        pending.client_nonce = finish_doc->get("nonce") != nullptr ? finish_doc->get("nonce")->text : "";
+        pending.finish_uri = finish_doc->get("uri") != nullptr ? finish_doc->get("uri")->text : "";
+      }
+      state->interactions[interaction_id] = pending;
+    }
     std::string cont = behavior.foreign ? "https://evil.example/continue" : state->base + "/continue";
     Json finish = Json::object();
     finish.set("finish", Json::str("server-nonce"));
-    finish.set("redirect", Json::str(state->base + "/interact/1"));
+    finish.set("redirect", Json::str(state->base + "/interact/" + interaction_id));
     Json access = Json::object();
     access.set("value", Json::str("cont-token"));
     Json continue_doc = Json::object();
@@ -571,7 +625,28 @@ std::string handle_auth(Auth* state, const std::string& method, const std::strin
       err.set("error", Json::str("invalid_token"));
       return response_of(401, err.dump(), "application/json");
     }
-    std::string subject_sub = behavior.iss_sub.empty() ? behavior.sub : behavior.iss_sub;
+    // interact_ref "as:<name>" is a sign-in by <name>: the subject, the grant and its session are
+    // that person's own, so several people can sign in at once.
+    std::string person = behavior.sub;
+    std::string grant_tag = "grant-9";
+    std::string sid = "sess-1";
+    try {
+      Json request = Json::parse(body.empty() ? "{}" : body);
+      std::string ref = request.get("interact_ref") != nullptr ? request.get("interact_ref")->text : "";
+      if (ref.rfind("as:", 0) == 0 && ref.size() > 3) {
+        person = ref.substr(3);
+        grant_tag = "grant-" + person;
+        sid = "sess-" + person;
+      }
+    } catch (...) {
+    }
+    std::string subject_sub = behavior.iss_sub.empty() || person != behavior.sub ? person : behavior.iss_sub;
+    std::string manage_value = "manage-1";
+    if (behavior.strict_manage) {
+      std::lock_guard<std::mutex> lock(state->mu);
+      manage_value = "manage-" + grant_tag + "-" + std::to_string(++state->manage_seq);
+      state->manage_tokens[grant_tag] = manage_value;
+    }
     Json token = Json::object();
     Json access = Json::array();
     access.push(Json::str("ssf.read"));
@@ -579,12 +654,12 @@ std::string handle_auth(Auth* state, const std::string& method, const std::strin
     token.set("access", std::move(access));
     token.set("expires_in", Json::integer(3600));
     Json manage_token = Json::object();
-    manage_token.set("value", Json::str("manage-1"));
+    manage_token.set("value", Json::str(manage_value));
     Json manage = Json::object();
     manage.set("access_token", std::move(manage_token));
-    manage.set("uri", Json::str(state->base + "/token/grant-9"));
+    manage.set("uri", Json::str(state->base + "/token/" + grant_tag));
     token.set("manage", std::move(manage));
-    token.set("value", Json::str("access-1"));
+    token.set("value", Json::str(grant_tag == "grant-9" ? "access-1" : "access-" + person));
     if (behavior.bearer) {
       Json flags = Json::array();
       flags.push(Json::str("bearer"));
@@ -594,14 +669,14 @@ std::string handle_auth(Auth* state, const std::string& method, const std::strin
     cont_token.set("value", Json::str("cont-next"));
     Json cont = Json::object();
     cont.set("access_token", std::move(cont_token));
-    cont.set("uri", Json::str(state->base + "/continue/grant-9"));
+    cont.set("uri", Json::str(state->base + "/continue/" + grant_tag));
     Json iss = Json::object();
     iss.set("format", Json::str("iss_sub"));
     iss.set("iss", Json::str(state->base));
     iss.set("sub", Json::str(subject_sub));
     Json assertion = Json::object();
     assertion.set("format", Json::str("id_token"));
-    assertion.set("value", Json::str(id_token(state, behavior.aud, behavior.sub)));
+    assertion.set("value", Json::str(id_token(state, behavior.aud, person, sid)));
     Json subs = Json::array();
     subs.push(std::move(iss));
     Json assertions = Json::array();
@@ -616,8 +691,37 @@ std::string handle_auth(Auth* state, const std::string& method, const std::strin
     doc.set("subject", std::move(subject));
     return response_of(200, doc.dump(), "application/json");
   }
-  if (path == "/token/grant-9" && method == "POST") {
-    if (header_get(headers, "authorization") != "GNAP manage-1") {
+  if (path.rfind("/token/", 0) == 0 && path.size() > 7 && method == "POST") {
+    if (behavior.rotate_delay_ms > 0) std::this_thread::sleep_for(std::chrono::milliseconds(behavior.rotate_delay_ms));
+    std::string grant_tag = path.substr(7);
+    std::string presented = header_get(headers, "authorization");
+    std::string next_manage = "manage-2";
+    std::string next_value = "access-2";
+    bool ok = false;
+    {
+      std::lock_guard<std::mutex> lock(state->mu);
+      if (state->behavior.strict_manage && grant_tag != "grant-9") {
+        auto live = state->manage_tokens.find(grant_tag);
+        if (grant_tag == "app" && live == state->manage_tokens.end()) {
+          state->manage_tokens[grant_tag] = "manage-app";
+          live = state->manage_tokens.find(grant_tag);
+        }
+        ok = live != state->manage_tokens.end() && presented == "GNAP " + live->second;
+        if (ok) {
+          int seq = ++state->manage_seq;
+          next_manage = "manage-" + grant_tag + "-" + std::to_string(seq);
+          next_value = grant_tag == "app" ? "app-token" : "access-" + grant_tag + "-" + std::to_string(seq);
+          live->second = next_manage;
+        }
+      } else if (grant_tag == "app") {
+        ok = presented == "GNAP manage-app";
+        next_manage = "manage-app";
+        next_value = "app-token";
+      } else {
+        ok = presented == "GNAP manage-1";
+      }
+    }
+    if (!ok) {
       Json err = Json::object();
       err.set("error", Json::str("invalid_token"));
       return response_of(401, err.dump(), "application/json");
@@ -625,12 +729,12 @@ std::string handle_auth(Auth* state, const std::string& method, const std::strin
     Json token = Json::object();
     token.set("expires_in", Json::integer(3600));
     Json manage_token = Json::object();
-    manage_token.set("value", Json::str("manage-2"));
+    manage_token.set("value", Json::str(next_manage));
     Json manage = Json::object();
     manage.set("access_token", std::move(manage_token));
-    manage.set("uri", Json::str(state->base + "/token/grant-9"));
+    manage.set("uri", Json::str(state->base + "/token/" + grant_tag));
     token.set("manage", std::move(manage));
-    token.set("value", Json::str("access-2"));
+    token.set("value", Json::str(next_value));
     Json doc = Json::object();
     doc.set("access_token", std::move(token));
     return response_of(200, doc.dump(), "application/json");
@@ -731,9 +835,15 @@ struct Tx {
   std::map<std::string, std::string> errs;
   int streams = 0;
   std::string authorization;
+  std::vector<std::string> authorizations;
   EVP_PKEY* key = nullptr;
   EVP_PKEY* other = nullptr;
   std::string jwk;
+  // Add/Remove Subject, offered only when a test asks (harness_tx_set_subjects).
+  bool subjects = false;
+  int subject_delay_ms = 0;
+  std::set<std::string> subscribed;
+  int subject_calls = 0;
 };
 
 Tx* tx = nullptr;
@@ -773,6 +883,7 @@ std::string handle_tx(Tx* state, const std::string& method, const std::string& p
   {
     std::lock_guard<std::mutex> lock(state->mu);
     state->authorization = authz;
+    state->authorizations.push_back(authz);
   }
   if (authz != "GNAP app-token" && path != "/.well-known/ssf-configuration" && path.rfind("/jwks", 0) != 0) {
     Json err = Json::object();
@@ -788,6 +899,13 @@ std::string handle_tx(Tx* state, const std::string& method, const std::string& p
     doc.set("issuer", Json::str(state->base));
     doc.set("jwks_uri", Json::str(state->base + "/jwks"));
     doc.set("verification_endpoint", Json::str(state->base + "/ssf/verify"));
+    {
+      std::lock_guard<std::mutex> lock(state->mu);
+      if (state->subjects) {
+        doc.set("add_subject_endpoint", Json::str(state->base + "/ssf/subjects/add"));
+        doc.set("remove_subject_endpoint", Json::str(state->base + "/ssf/subjects/remove"));
+      }
+    }
     return response_of(200, doc.dump(), "application/json");
   }
   if (path == "/jwks") {
@@ -826,6 +944,27 @@ std::string handle_tx(Tx* state, const std::string& method, const std::string& p
     return response_of(201, stream.dump(), "application/json");
   }
   if (path == "/ssf/verify") return response_of(204, "", "");
+  if ((path == "/ssf/subjects/add" || path == "/ssf/subjects/remove") && method == "POST") {
+    int delay = 0;
+    {
+      std::lock_guard<std::mutex> lock(state->mu);
+      delay = state->subject_delay_ms;
+    }
+    if (delay > 0) std::this_thread::sleep_for(std::chrono::milliseconds(delay));
+    Json doc = Json::parse(body.empty() ? "{}" : body);
+    const Json* subject = doc.get("subject");
+    std::string key;
+    if (subject != nullptr && subject->type == Type::Object) {
+      key = subject->get("sub") != nullptr ? subject->get("sub")->text
+                                            : (subject->get("email") != nullptr ? subject->get("email")->text
+                                                                                 : (subject->get("id") != nullptr ? subject->get("id")->text : ""));
+    }
+    std::lock_guard<std::mutex> lock(state->mu);
+    state->subject_calls++;
+    if (path == "/ssf/subjects/add") state->subscribed.insert(key);
+    else state->subscribed.erase(key);
+    return response_of(204, "", "");
+  }
   if (path.rfind("/ssf/poll/", 0) == 0) {
     Json doc = body.empty() ? Json::object() : Json::parse(body);
     std::string payload;
@@ -916,12 +1055,14 @@ void harness_auth_reset(void) {
 void harness_auth_stop(void) {
   if (auth == nullptr) return;
   auth->stop = true;
+  // shutdown() wakes the accept() in the server thread; the descriptor is closed and cleared only
+  // after that thread has been joined, so the two threads never touch listen_fd at once.
+  if (auth->listen_fd >= 0) shutdown(auth->listen_fd, SHUT_RDWR);
+  if (auth->thread.joinable()) auth->thread.join();
   if (auth->listen_fd >= 0) {
-    shutdown(auth->listen_fd, SHUT_RDWR);
     close(auth->listen_fd);
     auth->listen_fd = -1;
   }
-  if (auth->thread.joinable()) auth->thread.join();
   SSL_CTX_free(auth->ctx);
   EVP_PKEY_free(auth->id_key);
   EVP_PKEY_free(auth->public_key);
@@ -1050,11 +1191,9 @@ int harness_tx_start(void) {
 void harness_tx_stop(void) {
   if (tx == nullptr) return;
   tx->stop = true;
-  if (tx->listen_fd >= 0) {
-    shutdown(tx->listen_fd, SHUT_RDWR);
-    close(tx->listen_fd);
-  }
+  if (tx->listen_fd >= 0) shutdown(tx->listen_fd, SHUT_RDWR);
   if (tx->thread.joinable()) tx->thread.join();
+  if (tx->listen_fd >= 0) close(tx->listen_fd);
   EVP_PKEY_free(tx->key);
   EVP_PKEY_free(tx->other);
   delete tx;
@@ -1140,4 +1279,68 @@ const char* harness_rsa_jwk(void) {
     unit_jwk = rsa_jwk_json(unit_key, "k1");
   }
   return unit_jwk.c_str();
+}
+
+void harness_set_strict_manage(int value) {
+  std::lock_guard<std::mutex> lock(auth->mu);
+  auth->behavior.strict_manage = value != 0;
+}
+
+void harness_set_rotate_delay_ms(int value) {
+  std::lock_guard<std::mutex> lock(auth->mu);
+  auth->behavior.rotate_delay_ms = value;
+}
+
+// What the authorization server does when <who> approves the interaction at redirect_url: the
+// finish URI with hash and interact_ref (as:<who>). 0, or -1 for an unknown interaction.
+int harness_finish_location(const char* redirect_url, const char* who, char* out, unsigned long out_len) {
+  std::string url = redirect_url == nullptr ? "" : redirect_url;
+  auto slash = url.find_last_of('/');
+  if (slash == std::string::npos) return -1;
+  std::string id = url.substr(slash + 1);
+  Interaction pending;
+  std::string endpoint;
+  {
+    std::lock_guard<std::mutex> lock(auth->mu);
+    auto found = auth->interactions.find(id);
+    if (found == auth->interactions.end()) return -1;
+    pending = found->second;
+    endpoint = auth->base + "/gnap";
+  }
+  std::string ref = std::string("as:") + (who == nullptr ? "" : who);
+  std::string hash = iya::gnap::interaction_hash(pending.client_nonce, "server-nonce", ref, endpoint);
+  std::string location = pending.finish_uri + (pending.finish_uri.find('?') == std::string::npos ? "?" : "&") +
+                         "hash=" + hash + "&interact_ref=as:" + (who == nullptr ? "" : who);
+  std::snprintf(out, out_len, "%s", location.c_str());
+  return location.size() < out_len ? 0 : -1;
+}
+
+void harness_tx_set_subjects(int value) {
+  std::lock_guard<std::mutex> lock(tx->mu);
+  tx->subjects = value != 0;
+}
+
+// How long an Add or Remove Subject takes, so a track and an untrack of one person overlap.
+void harness_tx_set_subject_delay_ms(int value) {
+  std::lock_guard<std::mutex> lock(tx->mu);
+  tx->subject_delay_ms = value;
+}
+
+int harness_tx_subscribed(const char* key) {
+  std::lock_guard<std::mutex> lock(tx->mu);
+  return tx->subscribed.count(key == nullptr ? "" : key) ? 1 : 0;
+}
+
+int harness_tx_subject_calls(void) {
+  std::lock_guard<std::mutex> lock(tx->mu);
+  return tx->subject_calls;
+}
+
+// How many transmitter calls carried an Authorization other than `expected` (0 when all did).
+int harness_tx_other_authorizations(const char* expected) {
+  std::lock_guard<std::mutex> lock(tx->mu);
+  int n = 0;
+  for (const auto& item : tx->authorizations)
+    if (!item.empty() && item != (expected == nullptr ? "" : expected)) n++;
+  return n;
 }

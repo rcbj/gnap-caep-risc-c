@@ -13,8 +13,10 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <mutex>
 #include <new>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -36,7 +38,11 @@ struct iya_gnap_receiver {
   void* end_user = nullptr;
   iya_gnap_headers_fn headers = nullptr;
   void* header_user = nullptr;
-  std::string stream_id;
+  // Every stream id this handle has returned. iya_gnap_receiver_stream_id hands out a pointer into
+  // this set, so the pointer stays valid until iya_gnap_receiver_free even when another thread asks
+  // again, or the receiver restarts on another stream. A std::set never moves its elements.
+  std::mutex ids_mu;
+  std::set<std::string> stream_ids;
 };
 
 namespace {
@@ -457,6 +463,12 @@ int iya_gnap_revoke(iya_gnap_client* client, const iya_gnap_grant* grant, iya_gn
   return guard(err, [&] { client->client.revoke(grant->grant); });
 }
 
+iya_gnap_grant* iya_gnap_request_client_grant(iya_gnap_client* client, iya_gnap_error* err) {
+  iya_gnap_grant* grant = nullptr;
+  if (guard(err, [&] { grant = grant_box(client->client.request_client_grant()); }) != 0) return nullptr;
+  return grant;
+}
+
 iya_gnap_grant* iya_gnap_ensure_fresh(iya_gnap_client* client, const iya_gnap_grant* grant, iya_gnap_error* err) {
   iya_gnap_grant* next = nullptr;
   if (guard(err, [&] { next = grant_box(client->client.ensure_fresh(grant->grant)); }) != 0) return nullptr;
@@ -581,8 +593,10 @@ int iya_gnap_receiver_verify(iya_gnap_receiver* receiver, const char* state, iya
 
 const char* iya_gnap_receiver_stream_id(const iya_gnap_receiver* receiver) {
   if (receiver == nullptr || receiver->receiver == nullptr) return nullptr;
-  const_cast<iya_gnap_receiver*>(receiver)->stream_id = receiver->receiver->stream_id();
-  return receiver->stream_id.c_str();
+  std::string id = receiver->receiver->stream_id();
+  auto* box = const_cast<iya_gnap_receiver*>(receiver);
+  std::lock_guard<std::mutex> lock(box->ids_mu);
+  return box->stream_ids.insert(id).first->c_str();
 }
 
 void iya_gnap_receiver_free(iya_gnap_receiver* receiver) { delete receiver; }
