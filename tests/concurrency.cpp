@@ -305,6 +305,20 @@ int concurrency_track_untrack_same_person() {
       receiver->untrack(id);
     });
     CHECK(harness_tx_subscribed(person.c_str()) == 0);
+    // One thread signs a session in while another signs the same session out, at varying moments
+    // (the sign-out may land while the Add Subject is still in flight). Once everybody is out,
+    // the person is not subscribed.
+    together(kThreads, [&](int i) {
+      std::string id = person + "-x" + std::to_string(i % (kThreads / 2));
+      if (i < kThreads / 2) {
+        receiver->track(id, person, "", "");
+      } else {
+        std::this_thread::sleep_for(std::chrono::milliseconds((round * 7 + i * 5) % 25));
+        receiver->untrack(id);
+      }
+    });
+    for (int i = 0; i < kThreads / 2; i++) receiver->untrack(person + "-x" + std::to_string(i));
+    CHECK(harness_tx_subscribed(person.c_str()) == 0);
     // Mixed: half stay tracked, so the person must stay subscribed.
     together(kThreads, [&](int i) {
       std::string id = person + "-k" + std::to_string(i);
