@@ -3,7 +3,11 @@
 
 #pragma once
 
+#include "iya/gnap_features.h"
+
+#if IYA_GNAP_HAS_PEP
 #include "iya/pep.hpp"
+#endif
 
 #include <functional>
 #include <map>
@@ -157,10 +161,16 @@ class Client {
   Grant rotate(const Grant& grant);
   void revoke(const Grant& grant);
   Grant ensure_fresh(Grant grant);
+#if IYA_GNAP_HAS_PEP
+  // The embedded PEP (built with -DIYA_GNAP_PEP=ON, the default).
   iya::pep::Decision decide(const Subject& person, const iya::pep::Access& access);
   iya::pep::Decision decide_grant(const Grant& grant, const iya::pep::Access& access);
-  void remember_revoked(const std::string& continuation_uri);
   iya::pep::Pep* pep() const;
+#endif
+  // Why decide_grant would refuse this grant before asking any PEP (no subject,
+  // revoked, expired), or "" when it would ask.
+  std::string grant_refusal(const Grant& grant) const;
+  void remember_revoked(const std::string& continuation_uri);
   bool add_subjects() const;
 
   struct Impl;
@@ -191,9 +201,13 @@ class SignalsReceiver {
   void track(const std::string& local_id, const std::string& person, const std::string& email,
              const std::string& idp_session);
   void untrack(const std::string& local_id);
+#if IYA_GNAP_HAS_PEP
   void use_pep(iya::pep::Pep* pep);
+#endif
   void set_add_subjects(bool add);
   void set_tls(const TlsOpt& tls);
+  // The stream's description, sent when the receiver creates a stream ("" sends none).
+  void set_description(const std::string& description);
   void verify_stream(const std::string& state);
   std::string stream_id() const;
 

@@ -44,7 +44,9 @@ using iya::gnap::b64url_encode;
 using iya::gnap::hostport_of;
 using iya::gnap::jstr_key;
 using iya::gnap::parse_absolute;
+#if IYA_GNAP_HAS_PEP
 using iya::gnap::pep_live_view;
+#endif
 using iya::gnap::read_text_file_ok;
 using iya::gnap::subject_label;
 
@@ -356,8 +358,12 @@ struct Demo {
   }
 
   bool pep_configured() {
+#if IYA_GNAP_HAS_PEP
     std::lock_guard<std::mutex> lock(session_mu);
     return client && client->pep() != nullptr;
+#else
+    return false;
+#endif
   }
 
   void html(int fd, int status, const std::string& title, const std::string& body, const std::vector<Header>& extra,
@@ -488,7 +494,9 @@ struct Demo {
           },
           interval);
       created->set_tls(tls);
+#if IYA_GNAP_HAS_PEP
       created->use_pep(current->pep());
+#endif
       created->set_add_subjects(current->add_subjects());
       created->on("*", [this](const iya::gnap::SignalEvent& event) { remember(event); });
       created->start();
@@ -715,12 +723,14 @@ struct Demo {
       }
     }
     body.set("events", std::move(events));
+#if IYA_GNAP_HAS_PEP
     iya::pep::Pep* pep = nullptr;
     {
       std::lock_guard<std::mutex> lock(session_mu);
       if (client) pep = client->pep();
     }
     if (pep != nullptr) body.set("pep", pep_live_view(pep->GetStatus()));
+#endif
     respond(fd, 200, "OK", "application/json", body.dump(), {{"Cache-Control", "no-store"}});
   }
 
@@ -731,27 +741,32 @@ struct Demo {
               {{"Cache-Control", "no-store"}});
       return;
     }
+    Json body = Json::object();
+    Json policy = Json::object();
+#if IYA_GNAP_HAS_PEP
     iya::pep::Pep* pep = nullptr;
     {
       std::lock_guard<std::mutex> lock(session_mu);
       if (client) pep = client->pep();
     }
-    Json body = Json::object();
-    Json policy = Json::object();
     if (pep == nullptr) {
+#endif
       body.set("registered", Json::boolean(false));
       body.set("mode", Json::nul());
       policy.set("held", Json::boolean(false));
+#if IYA_GNAP_HAS_PEP
     } else {
       iya::pep::Status status = pep->GetStatus();
       body.set("registered", Json::boolean(status.registered));
       body.set("mode", Json::str(iya::pep::ModeName(status.mode)));
       policy.set("held", Json::boolean(status.holds_policy));
     }
+#endif
     body.set("policy", std::move(policy));
     respond(fd, 200, "OK", "application/json", body.dump(), {{"Cache-Control", "no-store"}});
   }
 
+#if IYA_GNAP_HAS_PEP
   // A protected page is 401 until someone is signed in. Only a permit is 200; every PEP answer
   // other than a permit, including unavailable, is 403.
   void protected_page(int fd, const Request& req, const std::string& action, const std::string& type,
@@ -786,6 +801,7 @@ struct Demo {
     std::string why = status == 200 ? std::string() : "<p>" + html_escape(decision.why) + "</p>";
     html(fd, status, text, "<h1>" + html_escape(text) + "</h1><p>" + html_escape(text) + "</p>" + why, nostore, &opened);
   }
+#endif
 
   void static_file(int fd, const std::string& name, const std::string& type) {
     std::string text;
@@ -834,8 +850,11 @@ struct Demo {
       push(fd, req);
       return;
     }
+#if IYA_GNAP_HAS_PEP
+    // As the Rust demo: always a `read` on resource type attribute-protected, id attr1,
+    // whatever the method. The policy permits it when the person's attr1 is abc123.
     if (req.path == "/attribute-protected") {
-      protected_page(fd, req, req.method == "GET" ? "read" : "write", "attribute-protected", "attribute-protected", true);
+      protected_page(fd, req, "read", "attribute-protected", "attr1", true);
       return;
     }
     const std::string orders = "/orders/";
@@ -846,6 +865,7 @@ struct Demo {
         return;
       }
     }
+#endif
     if (req.path == "/pep-status" && req.method == "GET") {
       pep_status(fd, req);
       return;

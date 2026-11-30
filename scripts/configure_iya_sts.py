@@ -946,8 +946,9 @@ def main(argv=None):
                 raise RuntimeError(f"adding {args['test_user']} to a group was refused: {json.dumps(added['body'])[:300]}")
             group = call["body"].get("group")
             print(f"{args['test_user']} {'was already' if added['body'].get('changed') is False else 'is now'} in {group}.")
-        if args["pep"]:
-            set_test_attribute(api, args["test_user"])
+        # As the Rust script: the test user gets attr1 on every run, not only with --pep,
+        # so a later --pep run (or an operator's own PEP) finds it already there.
+        set_test_attribute(api, args["test_user"])
     if args["pep"]:
         setup_pep(api, files, args["config"], args["pep_name"], args["pep"])
     print(f"application: {files['application']}")

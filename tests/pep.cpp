@@ -8,6 +8,7 @@
 #include "full.hpp"
 #include "harness.h"
 #include "iya/gnap.hpp"
+#include "iya_gnap.h"
 #include "pep.hpp"
 #include "util.hpp"
 
@@ -48,6 +49,11 @@ using iya::gnap::resolve_full;
 using iya::gnap::subject_for;
 using iya::gnap::subject_id;
 using iya::gnap::wants_events;
+
+std::string jstr_of(const Json& doc, const char* key) {
+  const Json* value = doc.get(key);
+  return value != nullptr && value->type == Type::String ? value->text : std::string();
+}
 
 #define CHECK(cond)                                                                 \
   do {                                                                              \
@@ -898,6 +904,177 @@ int test_central_without_cache() {
   return rc;
 }
 
+// The C API's decide carries the full access (action and resource properties and
+// context) to the PEP, and hands back the Permit's obligations and advice; a Deny
+// comes back as one. Then the status is the PEP's, and a receiver whose TLS key is
+// the PEP's own key is refused.
+int test_c_api_decides() {
+  std::mutex mu;
+  std::vector<std::string> bodies;
+  int answered = 0;
+  HttpServer server;
+  server.handler = [&](const std::string& method, const std::string& path, const std::string& body, int& status,
+                       std::string&) {
+    if (method == "POST" && path == "/oauth2/token") {
+      status = 200;
+      return std::string("{\"access_token\":\"pep-token\",\"token_type\":\"DPoP\",\"expires_in\":300}");
+    }
+    if (method == "POST" && path == "/xacml/pep/register") {
+      status = 201;
+      return std::string("{\"registered\":true}");
+    }
+    if (method == "POST" && path == "/xacml/pep/heartbeat") {
+      status = 200;
+      return std::string("{\"acknowledged\":true,\"current\":true}");
+    }
+    if (method == "GET" && path == "/xacml/pep/authzen-catalogue") {
+      status = 200;
+      return std::string(
+          "{\"syncToken\":\"c1\",\"rows\":[{\"object\":\"subject\",\"property\":\"acr\",\"attributeId\":\"urn:example:acr\"}],"
+          "\"settings\":{\"obligationsProfile\":true}}");
+    }
+    if (method == "POST" && path == "/admin-api/pep-audit") {
+      status = 200;
+      return std::string("{\"acknowledged\":0}");
+    }
+    if (method == "POST" && path == "/access/v1/evaluation") {
+      std::lock_guard<std::mutex> lock(mu);
+      bodies.push_back(body);
+      answered += 1;
+      status = 200;
+      if (answered == 1) {
+        return std::string(
+            "{\"decision\":true,\"context\":{\"obligations\":[{\"id\":\"o1\",\"type\":\"step-up\","
+            "\"properties\":{\"acr_value\":\"phr\"}}],\"advice\":[{\"id\":\"urn:example:advice:banner\","
+            "\"attributes\":[{\"id\":\"urn:example:text\",\"value\":\"be careful\"}]}]}}");
+      }
+      return std::string("{\"decision\":false,\"context\":{\"reason_admin\":{\"en\":\"not the owner\"}}}");
+    }
+    status = 404;
+    return std::string("{\"error\":\"not_found\"}");
+  };
+  CHECK(server.start());
+  TempDir dir;
+  CHECK(!dir.path.empty());
+  auto client_key = create_self_signed("app", {}, {});
+  auto pep_key = create_self_signed("pep", {}, {});
+  std::string key_path = dir.file("pep-key.pem");
+  CHECK(write_file(key_path, pep_key.private_key_pem));
+  Json doc = base_doc(client_key.private_key_pem);
+  Json section = Json::object();
+  section.set("name", Json::str("pep-test"));
+  section.set("mode", Json::str("central"));
+  section.set("assertionKey", Json::str(key_path));
+  section.set("pdpUrl", Json::str(server.base()));
+  Json supported = Json::array();
+  supported.push(Json::str("step-up"));
+  section.set("supportedObligations", std::move(supported));
+  doc.set("pep", std::move(section));
+  iya_gnap_error err{};
+  iya_gnap_client* client = iya_gnap_client_from_json(doc.dump().c_str(), dir.path.c_str(), &err);
+  if (client == nullptr) {
+    std::fprintf(stderr, "client: %s\n", err.message ? err.message : "");
+    server.halt();
+    unlink(key_path.c_str());
+    return 1;
+  }
+  int rc = 0;
+  auto fail = [&rc](const char* what) {
+    std::fprintf(stderr, "FAIL c api: %s\n", what);
+    rc = 1;
+  };
+  iya_gnap_access access{};
+  access.action = "read";
+  access.resource_type = "order";
+  access.resource_id = "42";
+  access.action_properties_json = "{\"method\":\"GET\"}";
+  access.resource_properties_json = "{\"owner\":\"ada\"}";
+  access.context_json = "{\"ip\":\"192.0.2.1\"}";
+  const char* who = "{\"sub\":\"pairwise\",\"uid\":\"ada\",\"claims\":{\"acr\":\"urn:example:mfa\"}}";
+  iya_gnap_decision decision{};
+  if (iya_gnap_decide(client, who, &access, &decision, &err) != 0) fail("decide failed");
+  if (std::string(decision.kind) != "permit" || decision.http_status != 200 || decision.permit != 1) fail("not a permit");
+  Json obligations = Json::parse(decision.obligations_json ? decision.obligations_json : "null");
+  if (obligations.type != Type::Array || obligations.arr.size() != 1 ||
+      jstr_of(obligations.arr[0], "id") != "o1" || jstr_of(obligations.arr[0], "type") != "step-up" ||
+      obligations.arr[0].get("properties") == nullptr ||
+      jstr_of(*obligations.arr[0].get("properties"), "acr_value") != "phr") {
+    fail("the obligations");
+  }
+  Json advice = Json::parse(decision.advice_json ? decision.advice_json : "null");
+  if (advice.type != Type::Array || advice.arr.size() != 1 ||
+      jstr_of(advice.arr[0], "id") != "urn:example:advice:banner" || advice.arr[0].get("properties") == nullptr ||
+      jstr_of(*advice.arr[0].get("properties"), "urn:example:text") != "be careful") {
+    fail("the advice");
+  }
+  iya_gnap_decision_free(&decision);
+  if (iya_gnap_decide(client, who, &access, &decision, &err) != 0) fail("second decide failed");
+  if (std::string(decision.kind) != "deny" || decision.http_status != 403 || std::string(decision.why) != "not the owner" ||
+      std::string(decision.obligations_json) != "[]" || std::string(decision.advice_json) != "[]") {
+    fail("not the deny");
+  }
+  iya_gnap_decision_free(&decision);
+  {
+    std::lock_guard<std::mutex> lock(mu);
+    if (bodies.empty()) {
+      fail("no evaluation was sent");
+    } else {
+      Json sent = Json::parse(bodies[0]);
+      const Json* subject = sent.get("subject");
+      const Json* action = sent.get("action");
+      const Json* resource = sent.get("resource");
+      const Json* context = sent.get("context");
+      if (subject == nullptr || jstr_of(*subject, "id") != "ada" || subject->get("properties") == nullptr ||
+          jstr_of(*subject->get("properties"), "acr") != "urn:example:mfa") {
+        fail("the subject");
+      }
+      if (action == nullptr || jstr_of(*action, "name") != "read" || action->get("properties") == nullptr ||
+          jstr_of(*action->get("properties"), "method") != "GET") {
+        fail("the action properties");
+      }
+      if (resource == nullptr || jstr_of(*resource, "id") != "42" || resource->get("properties") == nullptr ||
+          jstr_of(*resource->get("properties"), "owner") != "ada") {
+        fail("the resource properties");
+      }
+      if (context == nullptr || jstr_of(*context, "ip") != "192.0.2.1" || jstr_of(*context, "application") != "app") {
+        fail("the context");
+      }
+    }
+  }
+  char* status = nullptr;
+  if (iya_gnap_pep_status(client, &status, &err) != 0 || status == nullptr) {
+    fail("status failed");
+  } else {
+    Json parsed = Json::parse(status);
+    if (jstr_of(parsed, "name") != "pep-test" || jstr_of(parsed, "mode") != "central" ||
+        jstr_of(parsed, "application") != "app" || jstr_of(parsed, "keyThumbprint").empty() ||
+        parsed.get("decisions") == nullptr || parsed.get("decisions")->as_float() != 2) {
+      fail("the status");
+    }
+  }
+  iya_gnap_string_free(status);
+  if (iya_gnap_has_pep() != 1) fail("has_pep");
+  iya_gnap_receiver_options options;
+  iya_gnap_receiver_options_init(&options);
+  options.transmitter = "https://127.0.0.1:9";
+  options.tls_cert = "unused.pem";
+  options.tls_key = key_path.c_str();
+  options.pep_of = client;
+  iya_gnap_error rerr{};
+  iya_gnap_receiver* refused = iya_gnap_receiver_create(&options, nullptr, nullptr, nullptr, nullptr, &rerr);
+  if (refused != nullptr || rerr.code == nullptr || std::string(rerr.code) != "config" ||
+      std::string(rerr.message ? rerr.message : "").find("the PEP's key") == std::string::npos) {
+    fail("a receiver on the PEP's key was not refused");
+  }
+  if (refused != nullptr) iya_gnap_receiver_free(refused);
+  iya_gnap_error_clear(&rerr);
+  iya_gnap_error_clear(&err);
+  iya_gnap_client_free(client);
+  server.halt();
+  unlink(key_path.c_str());
+  return rc;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -917,6 +1094,7 @@ int main(int argc, char** argv) {
   if (name == "TestAReusedStreamGetsThePolicyEventAdded") return test_reused_stream();
   if (name == "TestThePEPsStreamStateFollowsThePolls") return test_stream_state();
   if (name == "TestCentralWithoutACacheDoesNotAskForThePolicyEvent") return test_central_without_cache();
+  if (name == "TestTheCAPIDecidesWithFullAccessAndCarriesObligationsAndAdvice") return test_c_api_decides();
   std::fprintf(stderr, "unknown test %s\n", name.c_str());
   return 2;
 }

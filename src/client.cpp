@@ -123,6 +123,7 @@ struct Client::Impl {
 
 Client::Client(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
 Client::~Client() {
+#if IYA_GNAP_HAS_PEP
   if (impl_ && impl_->config.pep) {
     try {
       impl_->config.pep->Stop();
@@ -130,6 +131,7 @@ Client::~Client() {
       // The PEP's own destructor stops again. A failure here must not escape a destructor.
     }
   }
+#endif
 }
 Client::Client(Client&&) noexcept = default;
 Client& Client::operator=(Client&&) noexcept = default;
@@ -658,6 +660,7 @@ Finished finish_names_redirect(Client::Impl& impl, const std::map<std::string, s
 Client Client::from_json(const std::string& json, const std::string& base_dir) {
   auto impl = std::make_unique<Impl>();
   impl->config = resolve_full(json, base_dir);
+#if IYA_GNAP_HAS_PEP
   if (impl->config.pep) {
     try {
       impl->config.pep->Start();
@@ -665,6 +668,7 @@ Client Client::from_json(const std::string& json, const std::string& base_dir) {
       throw Error("config", err.message.empty() ? std::string(err.what()) : err.message);
     }
   }
+#endif
   impl->sub_ids = impl->config.sub_id_formats;
   impl->assertions = impl->config.assertion_formats;
   return Client(std::move(impl));
@@ -800,6 +804,19 @@ void Client::revoke(const Grant& grant) {
   remember_revoked(grant.continuation_uri);
 }
 
+std::string Client::grant_refusal(const Grant& grant) const {
+  if (!grant.subject.present) return "the grant names no subject";
+  if (grant.has_continuation) {
+    std::lock_guard<std::mutex> lock(impl_->mu);
+    for (const auto& uri : impl_->revoked) {
+      if (uri == grant.continuation_uri) return "the grant was revoked";
+    }
+  }
+  if (grant.has_expires_at && grant.expires_at_ms <= now_ms()) return "the grant's access token has expired";
+  return "";
+}
+
+#if IYA_GNAP_HAS_PEP
 iya::pep::Decision Client::decide(const Subject& person, const iya::pep::Access& access) {
   if (!person.present) return iya::pep::Decision::Deny("the grant names no subject");
   if (!impl_->config.pep) return iya::pep::Decision::Unavailable("no pep section is configured");
@@ -809,18 +826,13 @@ iya::pep::Decision Client::decide(const Subject& person, const iya::pep::Access&
 }
 
 iya::pep::Decision Client::decide_grant(const Grant& grant, const iya::pep::Access& access) {
-  if (!grant.subject.present) return iya::pep::Decision::Deny("the grant names no subject");
-  if (grant.has_continuation) {
-    std::lock_guard<std::mutex> lock(impl_->mu);
-    for (const auto& uri : impl_->revoked) {
-      if (uri == grant.continuation_uri) return iya::pep::Decision::Deny("the grant was revoked");
-    }
-  }
-  if (grant.has_expires_at && grant.expires_at_ms <= now_ms()) {
-    return iya::pep::Decision::Deny("the grant's access token has expired");
-  }
+  std::string refused = grant_refusal(grant);
+  if (!refused.empty()) return iya::pep::Decision::Deny(refused);
   return decide(grant.subject, access);
 }
+
+iya::pep::Pep* Client::pep() const { return impl_->config.pep ? &*impl_->config.pep : nullptr; }
+#endif
 
 void Client::remember_revoked(const std::string& continuation_uri) {
   if (continuation_uri.empty()) return;
@@ -828,8 +840,6 @@ void Client::remember_revoked(const std::string& continuation_uri) {
   if (impl_->revoked.size() >= 10000) impl_->revoked.pop_front();
   impl_->revoked.push_back(continuation_uri);
 }
-
-iya::pep::Pep* Client::pep() const { return impl_->config.pep ? &*impl_->config.pep : nullptr; }
 
 bool Client::add_subjects() const { return impl_->config.add_subjects; }
 

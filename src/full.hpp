@@ -6,7 +6,11 @@
 #include "crypto.hpp"
 #include "json.hpp"
 
+#include "iya/gnap_features.h"
+
+#if IYA_GNAP_HAS_PEP
 #include "iya/pep.hpp"
+#endif
 
 #include <memory>
 #include <optional>
@@ -42,7 +46,9 @@ struct FullConfig {
   std::string ssf_transmitter;
   int poll_interval_ms = 0;
   bool add_subjects = true;
+#if IYA_GNAP_HAS_PEP
   std::optional<iya::pep::Pep> pep;
+#endif
 };
 
 FullConfig resolve_full(const std::string& json, const std::string& base_dir);

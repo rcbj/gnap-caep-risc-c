@@ -6,7 +6,10 @@
 #include "url.hpp"
 #include "util.hpp"
 
+#include <chrono>
+#include <cstdint>
 #include <cstdlib>
+#include <optional>
 
 namespace iya::gnap {
 namespace {
@@ -26,10 +29,13 @@ std::vector<std::string> path_segments(const std::string& path) {
   return out;
 }
 
+#if IYA_GNAP_HAS_PEP
 iya::pep::J pep_json(const Json& value) {
   std::string dumped = value.type == Type::Null ? "null" : value.dump();
   return iya::pep::Parse(dumped);
 }
+
+#endif
 
 Json claims_of(const Subject& person) {
   if (person.claims_json.empty()) return Json::object();
@@ -41,6 +47,7 @@ Json claims_of(const Subject& person) {
   return Json::object();
 }
 
+#if IYA_GNAP_HAS_PEP
 void absolutize_key(iya::pep::J& section, const std::string& base_dir) {
   const iya::pep::J* key = section.find("assertionKey");
   if (key == nullptr || key->type != iya::pep::JType::String || key->s.empty() || key->s[0] == '/') return;
@@ -53,6 +60,8 @@ void absolutize_key(iya::pep::J& section, const std::string& base_dir) {
   }
   section.set("assertionKey", iya::pep::J::str(joined));
 }
+
+#endif
 
 }  // namespace
 
@@ -78,6 +87,7 @@ std::string subject_id(const Subject& person) {
   return person.sub;
 }
 
+#if IYA_GNAP_HAS_PEP
 iya::pep::Subject subject_for(const Subject& person) {
   iya::pep::J properties = pep_json(claims_of(person));
   if (properties.type != iya::pep::JType::Object) properties = iya::pep::J::obj();
@@ -116,6 +126,8 @@ std::optional<iya::pep::Pep> build_pep(const Json& section, const std::string& g
   return pep;
 }
 
+#endif
+
 std::string subject_label(const Subject& person) {
   if (person.has_uid && !person.uid.empty()) return person.uid;
   Json claims = claims_of(person);
@@ -129,6 +141,7 @@ std::string subject_label(const Subject& person) {
   return person.sub;
 }
 
+#if IYA_GNAP_HAS_PEP
 Json pep_live_view(const iya::pep::Status& status) {
   Json body = Json::object();
   body.set("mode", Json::str(iya::pep::ModeName(status.mode)));
@@ -140,5 +153,66 @@ Json pep_live_view(const iya::pep::Status& status) {
   body.set("lastError", status.last_error.empty() ? Json::nul() : Json::str(status.last_error));
   return body;
 }
+
+namespace {
+
+void put_u64(Json& out, const char* key, uint64_t value) {
+  if (value > static_cast<uint64_t>(INT64_MAX)) value = static_cast<uint64_t>(INT64_MAX);
+  out.set(key, Json::integer(static_cast<long long>(value)));
+}
+
+void put_ms(Json& out, const char* key, const std::optional<std::chrono::milliseconds>& value) {
+  if (!value) return;
+  put_u64(out, key, static_cast<uint64_t>(value->count() < 0 ? 0 : value->count()));
+}
+
+}  // namespace
+
+// The members and names saml2-sp-c's pep_status_json reports.
+Json pep_status_json(const iya::pep::Pep* pep) {
+  Json out = Json::object();
+  if (pep == nullptr) return out;
+  iya::pep::Status status;
+  try {
+    status = pep->GetStatus();
+  } catch (const std::exception&) {
+    out.set("error", Json::str("status could not be read"));
+    return out;
+  }
+  out.set("name", Json::str(status.name));
+  out.set("mode", Json::str(iya::pep::ModeName(status.mode)));
+  out.set("application", Json::str(status.application));
+  out.set("registered", Json::boolean(status.registered));
+  out.set("running", Json::boolean(status.running));
+  out.set("holdsPolicy", Json::boolean(status.holds_policy));
+  put_u64(out, "policyCount", status.policy_count);
+  out.set("syncToken", Json::str(status.sync_token));
+  out.set("eventStream", Json::str(iya::pep::EventStreamName(status.event_stream)));
+  put_u64(out, "eventsReceived", status.events_received);
+  put_u64(out, "decisions", status.decisions);
+  out.set("lastError", Json::str(status.last_error));
+  out.set("keyThumbprint", Json::str(status.key_thumbprint));
+  out.set("pdpUrl", Json::str(status.pdp_url));
+  put_u64(out, "protocolVersion", status.protocol_version);
+  put_u64(out, "permitCacheEntries", status.permit_cache_entries);
+  put_u64(out, "recordsQueued", status.records_queued);
+  out.set("catalogueToken", Json::str(status.catalogue_token));
+  put_u64(out, "catalogueSubjectProperties", status.catalogue_subject_properties);
+  put_ms(out, "sincePolicyUpdate", status.since_policy_update);
+  put_ms(out, "sinceLastPull", status.since_last_pull);
+  put_ms(out, "untilNextPull", status.until_next_pull);
+  put_ms(out, "sinceLastHeartbeat", status.since_last_heartbeat);
+  put_ms(out, "untilNextHeartbeat", status.until_next_heartbeat);
+  put_ms(out, "sinceLastEvent", status.since_last_event);
+  put_u64(out, "pullsChanged", status.pulls_changed);
+  put_u64(out, "pullFailures", status.pull_failures);
+  put_u64(out, "heartbeatFailures", status.heartbeat_failures);
+  put_u64(out, "recordsShipped", status.records_shipped);
+  put_u64(out, "recordsDropped", status.records_dropped);
+  put_u64(out, "eventsIgnored", status.events_ignored);
+  put_ms(out, "uptime", status.uptime);
+  return out;
+}
+#endif
 
 }  // namespace iya::gnap

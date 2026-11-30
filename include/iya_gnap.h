@@ -6,6 +6,8 @@
 
 #include <stddef.h>
 
+#include "iya/gnap_features.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -104,6 +106,73 @@ int iya_gnap_receiver_track(iya_gnap_receiver *receiver, const char *local_id, c
 int iya_gnap_receiver_verify(iya_gnap_receiver *receiver, const char *state, iya_gnap_error *err);
 const char *iya_gnap_receiver_stream_id(const iya_gnap_receiver *receiver);
 void iya_gnap_receiver_free(iya_gnap_receiver *receiver);
+
+/* The Shared Signals receiver, with its TLS client identity, Add/Remove Subject
+   and the embedded PEP. tls_* NULL or "" are left out; tls_cert and tls_key
+   are PEM or a file path, and go together. description NULL or "" sends none.
+   add_subjects is 1 (the default after iya_gnap_receiver_options_init) or 0.
+   pep_of is the client whose PEP the stream serves, or NULL; it must outlive
+   the receiver. Refused when tls_key is that PEP's key. headers may be NULL. */
+typedef struct iya_gnap_receiver_options {
+  const char *transmitter;
+  int poll_interval_ms;
+  const char *tls_ca;
+  const char *tls_cert;
+  const char *tls_key;
+  const char *description;
+  int add_subjects;
+  const iya_gnap_client *pep_of;
+} iya_gnap_receiver_options;
+void iya_gnap_receiver_options_init(iya_gnap_receiver_options *options);
+iya_gnap_receiver *iya_gnap_receiver_create(const iya_gnap_receiver_options *options, iya_gnap_on_end on_end,
+                                            void *end_user, iya_gnap_headers_fn headers, void *header_user,
+                                            iya_gnap_error *err);
+
+/* The embedded PEP (iya-sts#1206). The *_json members are JSON objects, or
+   NULL for {}. context's application and supported_obligations are the PEP's
+   own and are overwritten. */
+typedef struct iya_gnap_access {
+  const char *action;
+  const char *resource_type;
+  const char *resource_id;
+  const char *action_properties_json;
+  const char *resource_properties_json;
+  const char *context_json;
+} iya_gnap_access;
+
+/* kind is "permit", "deny" or "unavailable". A Permit is http_status 200 and
+   permit 1; everything else is 403. obligations_json and advice_json are the
+   Permit's obligations and advice, each a JSON array of {id, type, properties}
+   ("[]" otherwise); free them with iya_gnap_decision_free. */
+typedef struct iya_gnap_decision {
+  char kind[32];
+  char why[2048];
+  int http_status;
+  int permit;
+  char *obligations_json;
+  char *advice_json;
+} iya_gnap_decision;
+
+/* subject_json is the grant subject as iya_gnap_person_json writes it (sub,
+   uid, email, name, ...; a "claims" object is the token's claims), or NULL for
+   no signed-in person (a Deny). A missing pep section, or a build without the
+   PEP (IYA_GNAP_HAS_PEP 0), is "unavailable" and does not fail the call; only
+   bad arguments do. */
+int iya_gnap_decide(iya_gnap_client *client, const char *subject_json, const iya_gnap_access *access,
+                    iya_gnap_decision *out, iya_gnap_error *err);
+/* A Deny without asking when the grant names no subject, was revoked through
+   this client, or its access token has expired. */
+int iya_gnap_decide_grant(iya_gnap_client *client, const iya_gnap_grant *grant, const iya_gnap_access *access,
+                          iya_gnap_decision *out, iya_gnap_error *err);
+void iya_gnap_decision_free(iya_gnap_decision *decision);
+/* The PEP's status as a JSON object ({} without a pep section). Holds no secret.
+   Free *json_out with iya_gnap_string_free. */
+int iya_gnap_pep_status(const iya_gnap_client *client, char **json_out, iya_gnap_error *err);
+/* 1 when this build has the embedded PEP. */
+int iya_gnap_has_pep(void);
+
+/* Frees a string this library returned (the same as iya_gnap_free). */
+void iya_gnap_string_free(char *value);
 
 #ifdef __cplusplus
 }

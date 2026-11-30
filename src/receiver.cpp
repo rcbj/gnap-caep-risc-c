@@ -8,7 +8,9 @@
 #include "url.hpp"
 #include "util.hpp"
 
+#if IYA_GNAP_HAS_PEP
 #include "iya/pep.hpp"
+#endif
 
 #include <cctype>
 #include <chrono>
@@ -21,6 +23,10 @@
 
 namespace iya::gnap {
 namespace {
+
+// iya-pep's pep-policies-changed event type, named here so a build without the PEP still
+// reads a stream's event list the same way.
+constexpr char kPolicyEvent[] = "urn:iya:sts:secevent:event-type:pep-policies-changed";
 
 const char* kDefaultEvents[] = {
     kEventSessionRevoked, kEventCredentialChange,
@@ -102,10 +108,13 @@ struct SignalsReceiver::Impl {
   bool entered = false;
   std::thread worker;
   bool started = false;
+#if IYA_GNAP_HAS_PEP
   iya::pep::Pep* pep = nullptr;
-  bool add_subjects = true;
   iya::pep::EventStream pep_stream_state = iya::pep::EventStream::None;
   bool has_pep_stream_state = false;
+#endif
+  bool add_subjects = true;
+  std::string description;
   std::set<std::string> reported;
   std::set<std::string> added;
   std::string application_key;
@@ -199,6 +208,7 @@ struct SignalsReceiver::Impl {
     return keys;
   }
 
+#if IYA_GNAP_HAS_PEP
   void note_pep(iya::pep::EventStream state) {
     if (pep == nullptr) return;
     try {
@@ -217,12 +227,16 @@ struct SignalsReceiver::Impl {
     if (pep == nullptr || !has_pep_stream_state) return;
     note_pep(pep_stream_state);
   }
+#else
+  void note_down() {}
+  void note_restored() {}
+#endif
 
   std::optional<bool> carries(const Json& doc, const char* name) const {
     const Json* listed = doc.get(name);
     if (listed == nullptr || listed->type != Type::Array) return std::nullopt;
     for (const auto& item : listed->arr) {
-      if (item.type == Type::String && item.text == iya::pep::kPoliciesChangedEvent) return true;
+      if (item.type == Type::String && item.text == kPolicyEvent) return true;
     }
     return false;
   }
@@ -369,6 +383,7 @@ struct SignalsReceiver::Impl {
   }
 
   void add_application() {
+#if IYA_GNAP_HAS_PEP
     if (!add_subjects || pep == nullptr) return;
     std::string application = pep->Config().application;
     if (application.empty()) return;
@@ -377,6 +392,7 @@ struct SignalsReceiver::Impl {
     subject.set("id", Json::str(application));
     application_key = subject.dump();
     add_subject(subject, "the application its PEP hears about");
+#endif
   }
 
   void add_known() {
@@ -424,6 +440,7 @@ struct SignalsReceiver::Impl {
     Json events_json = Json::array();
     for (const auto& item : events) events_json.push(Json::str(item));
     payload.set("events_requested", std::move(events_json));
+    if (!description.empty()) payload.set("description", Json::str(description));
     Answer created_answer = call("POST", endpoint, &payload);
     Json created;
     try {
@@ -707,6 +724,7 @@ void SignalsReceiver::start() {
   if (delivery == nullptr || jstr_key(*delivery, "endpoint_url").empty()) {
     throw Error("ssf", "the stream has no poll endpoint_url");
   }
+#if IYA_GNAP_HAS_PEP
   if (impl_->pep != nullptr) {
     auto delivered = impl_->carries(impl_->stream, "events_delivered");
     auto requested = impl_->carries(impl_->stream, "events_requested");
@@ -717,6 +735,7 @@ void SignalsReceiver::start() {
     impl_->has_pep_stream_state = true;
     impl_->note_pep(impl_->pep_stream_state);
   }
+#endif
   impl_->add_application();
   impl_->add_known();
   {
@@ -754,6 +773,7 @@ void SignalsReceiver::untrack(const std::string& local_id) {
   }
 }
 
+#if IYA_GNAP_HAS_PEP
 void SignalsReceiver::use_pep(iya::pep::Pep* pep) {
   if (pep == nullptr || !wants_events(pep)) {
     impl_->pep = nullptr;
@@ -773,7 +793,14 @@ void SignalsReceiver::use_pep(iya::pep::Pep* pep) {
   });
 }
 
+#endif
+
 void SignalsReceiver::set_add_subjects(bool add) { impl_->add_subjects = add; }
+
+void SignalsReceiver::set_description(const std::string& description) {
+  std::lock_guard<std::mutex> lock(impl_->mu);
+  impl_->description = description;
+}
 
 void SignalsReceiver::set_tls(const TlsOpt& tls) {
   std::lock_guard<std::mutex> lock(impl_->mu);
