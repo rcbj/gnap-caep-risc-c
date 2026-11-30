@@ -21,10 +21,15 @@ class IyaGnapCaepRiscConan(ConanFile):
     options = {
         "shared": [True, False],
         "fPIC": [True, False],
+        # The embedded iya-sts PEP: iya-pep-c, fetched by CMake at the commit
+        # CMakeLists.txt pins. False builds the library without it, and a
+        # configuration with a pep section is then refused at load.
+        "pep": [True, False],
     }
     default_options = {
         "shared": False,
         "fPIC": True,
+        "pep": True,
     }
     implements = ["auto_shared_fpic"]
 
@@ -50,6 +55,7 @@ class IyaGnapCaepRiscConan(ConanFile):
         tc = CMakeToolchain(self)
         tc.cache_variables["IYA_GNAP_BUILD_TESTS"] = False
         tc.cache_variables["IYA_GNAP_BUILD_PROGRAMS"] = False
+        tc.cache_variables["IYA_GNAP_PEP"] = bool(self.options.pep)
         tc.generate()
         CMakeDeps(self).generate()
 
@@ -67,7 +73,8 @@ class IyaGnapCaepRiscConan(ConanFile):
     def package_info(self):
         self.cpp_info.set_property("cmake_file_name", "iya_gnap")
         self.cpp_info.set_property("cmake_target_name", "iya::gnap")
-        self.cpp_info.libs = ["iya_gnap"]
+        # libiya_pep is installed beside libiya_gnap, which links it.
+        self.cpp_info.libs = ["iya_gnap", "iya_pep"] if self.options.pep else ["iya_gnap"]
         if self.settings.os in ["Linux", "FreeBSD"]:
             self.cpp_info.system_libs.append("pthread")
         if not self.options.shared:

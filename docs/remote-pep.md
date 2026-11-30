@@ -18,7 +18,18 @@ The PEP never permits by default. A decision is a permit, a deny, or unavailable
 
 ## Install
 
-There is no feature flag and no vendored engine. CMake FetchContent clones `https://github.com/rcbj/iya-pep-c.git` at commit `c4f2c3adbd704d3c5d567cecc4e304d3b09dc622` (that tag, not a branch) while configuring this library. `IYA_PEP_BUILD_TESTS` is forced off, so the engine's own suite is not built here. The Docker `test` and `build` stages are `debian:bookworm` and install `git` and `ca-certificates` so that clone can run. A fetch that fails is left failed. The public C++ headers may include `iya/pep.hpp` because `iya_gnap` links `iya::pep` publicly. The C ABI in `iya_gnap.h` does not grow PEP types. Installing this package also installs `iya_pep` into the same prefix; `iya_gnapConfig.cmake` calls `find_dependency(iya_pep)` before its own targets.
+The PEP is optional, as the Rust library's `pep` feature is. The CMake option `IYA_GNAP_PEP` (default `ON`) builds it in:
+
+```bash
+cmake -S . -B build                      # with the PEP (IYA_GNAP_PEP=ON)
+cmake -S . -B build -DIYA_GNAP_PEP=OFF   # without it: iya-pep-c is never fetched
+```
+
+With the option on, CMake FetchContent clones `https://github.com/rcbj/iya-pep-c.git` at commit `eb8d751db27bb3b6d5bc244e2be7f57440a73209` (that commit, never a branch) while configuring this library. `IYA_PEP_BUILD_TESTS` is forced off, so the engine's own suite is not built here. The Docker `test` and `build` stages are `debian:bookworm` and install `git` and `ca-certificates` so that clone can run. A fetch that fails is left failed. The public C++ headers include `iya/pep.hpp` because `iya_gnap` links `iya::pep` publicly. Installing this package also installs `iya_pep` into the same prefix; `iya_gnapConfig.cmake` calls `find_dependency(iya_pep)` before its own targets. Conan: the recipes' `pep` option (default `True`) sets `IYA_GNAP_PEP`, and adds `iya_pep` to the package's libraries when on.
+
+With the option off, the library builds and works without `iya-pep-c`. The generated header `iya/gnap_features.h` defines `IYA_GNAP_HAS_PEP` as `0`, the C++ PEP methods (`Client::decide`, `Client::decide_grant`, `Client::pep`, `SignalsReceiver::use_pep`) are left out, the demo has no protected pages, and the C functions `iya_gnap_decide` and `iya_gnap_decide_grant` answer `unavailable` (403) after the same ended-grant checks. A configuration with a `pep` section is refused at load with code `config` and the message `pep is configured, and this build has no embedded PEP (build with -DIYA_GNAP_PEP=ON)`: a section this build cannot honour is never ignored. The installed package does not look for `iya_pep`.
+
+The Docker `test` stage builds and runs the suite both ways: with the PEP, where every PEP test runs and none skips, and without it, where it also checks that `iya-pep-c` was not fetched and that the pep section is refused. The demo image is built with the PEP.
 
 `Client::from_file` and `Client::from_json` build the PEP when a `pep` section is present and start it. `Config::resolve_json` builds one in order to validate the section and then drops it, so a resolved view has no running PEP. A configuration with no `pep` section does not start one.
 
@@ -180,6 +191,24 @@ int status = decision.HttpStatus();
 
 `iya::pep::Access::Of(action, resource_type, resource_id)` carries the AuthZEN action and resource. Set `resource_properties`, `action_properties` or `context` on that access as your policy needs them, each declared in the catalogue (step 4).
 
+From C:
+
+```c
+iya_gnap_access access = {0};
+access.action = "read";
+access.resource_type = "order";
+access.resource_id = order_id;
+access.resource_properties_json = "{\"owner\":\"ada\"}";   /* NULL is {} */
+iya_gnap_decision decision;
+if (iya_gnap_decide_grant(client, grant, &access, &decision, &err) == 0) {
+  /* decision.kind: "permit", "deny" or "unavailable"; decision.http_status: 200 or 403 */
+  /* decision.obligations_json, decision.advice_json: [{"id", "type", "properties"}] */
+  iya_gnap_decision_free(&decision);
+}
+```
+
+`iya_gnap_access` carries `action`, `resource_type`, `resource_id`, and `action_properties_json`, `resource_properties_json` and `context_json`, each a JSON object or `NULL`; `context`'s `application` and `supported_obligations` are the PEP's own and are overwritten. `iya_gnap_decide(client, subject_json, &access, &decision, &err)` decides for a person given as the JSON `iya_gnap_person_json` writes (`sub`, `iss`, `uid`, `email`, `name`, `sid`), plus `preferred_username`, `acr`, `amr` and `claims` (the verified token claims, an object); a `NULL` subject is a deny. `iya_gnap_decide_grant` is `decide_grant`. A bad argument (a missing access, a member that is not a JSON object) fails the call with code `config`; every PEP outcome, unavailable included, is a decision. `iya_gnap_pep_status(client, &json, &err)` is the PEP's status as a JSON object (`name`, `mode`, `application`, `registered`, `running`, `holdsPolicy`, `policyCount`, `syncToken`, `eventStream`, `eventsReceived`, `decisions`, `lastError`, `keyThumbprint`, `pdpUrl`, `protocolVersion`, the cache, record, catalogue, pull and heartbeat counters, and the `since…`/`until…`/`uptime` times in milliseconds), `{}` without a `pep` section; free it with `iya_gnap_string_free`. `iya_gnap_has_pep()` is 1 in a build with the PEP. These match saml2-sp-c's C API.
+
 **The subject** comes from the sign-in, never from a request header:
 
 - **id:** a non-empty `uid` taken from the grant's `account` subject identifier, else the ID token assertion's `username` claim, else `preferred_username`, else `sub` (kept even when empty).
@@ -203,7 +232,7 @@ A permit can carry obligations, which your application must carry out before it 
 
 ## Receive policy-change events
 
-In `local` mode, and in `central` mode with a permit cache, the PEP wants to hear when the policies change. The demo's receiver calls `use_pep` and `set_add_subjects` before `start` when a PEP is configured. A PEP that does not want events is ignored: no policy event is requested and no subjects are added for it.
+In `local` mode, and in `central` mode with a permit cache, the PEP wants to hear when the policies change. The demo's receiver calls `use_pep` and `set_add_subjects` before `start` when a PEP is configured. From C, `iya_gnap_receiver_create` takes an `iya_gnap_receiver_options` (initialise it with `iya_gnap_receiver_options_init`): `transmitter`, `poll_interval_ms`, the stream's TLS client identity `tls_ca`, `tls_cert` and `tls_key` (PEM or a file path; `tls_cert` and `tls_key` go together), `description` (sent when the stream is created), `add_subjects` (1 by default) and `pep_of`, the client whose PEP the stream serves. A `tls_key` that is that PEP's own key is refused with code `config`. A PEP that does not want events is ignored: no policy event is requested and no subjects are added for it.
 
 The receiver then asks its stream for `urn:iya:sts:secevent:event-type:pep-policies-changed`, verifies each SET like every other one, and hands the event payload to `Pep::OnPolicyEvent`. A stream that already exists and is missing the event is updated with `PATCH`. If the transmitter refuses, the receiver still starts, the refusal is logged, and the stream is kept. The event is only a hint: the PEP pulls with its own credential and never trusts the event's contents.
 
@@ -233,16 +262,17 @@ The receiver tells the PEP how its stream is doing: `requested` when the deliver
 | Policy changes take minutes to apply (`local`) | The stream doesn't carry the event: check `ssfAllowedEvents` (step 6) and the receiver log for a refused stream update. |
 | The configuration is refused for the assertion key | It is the GNAP client instance key. The PEP needs a key of its own. |
 | The image build fails while cloning | FetchContent could not reach `iya-pep-c` at the pinned commit. The failure is left as it is. |
+| The configuration is refused: `this build has no embedded PEP` | The library was built with `-DIYA_GNAP_PEP=OFF` (or Conan's `pep=False`). Rebuild with the PEP, or remove the `pep` section. |
 
 ## Tests
 
-`docker build --target test .` runs `tests/pep.cpp`. Those tests do not skip. They cover the grant-endpoint realm, the subject id, `ssf.addSubjects`, the same-key refusal, ended grants, the revoked-URI cap, a local-mode stub that fails closed until a policy is held, and the receiver's subject and stream-state calls. They bind `127.0.0.1:0` only. The engine's AuthZEN corpus stays in `iya-pep-c` and is not vendored here.
+`docker build --target test .` runs `tests/pep.cpp`. Those tests do not skip. They cover the grant-endpoint realm, the subject id, `ssf.addSubjects`, the same-key refusal, ended grants, the revoked-URI cap, a local-mode stub that fails closed until a policy is held, the receiver's subject and stream-state calls, and the C API against a central-mode stub (the full access reaches the evaluation, a permit's obligations and advice come back, a deny, the status, and a receiver on the PEP's key refused). `tests/c_tests.c` checks the C API's arguments, ended grants, the empty status and the receiver options in both builds, and the build without the PEP refuses a pep section (`TestAPepSectionIsRefusedWithoutThePep`). They bind `127.0.0.1:0` only. The engine's AuthZEN corpus stays in `iya-pep-c` and is not vendored here.
 
 `python3 scripts/live_iya_sts.py` is the live sign-in. It does not pass `--pep`. Its ports stay 18527 and 18627. It refuses 3000, 8081 and 18481–18495. The nightly workflow runs that script without `--pep`.
 
 ## The demo
 
-With a `pep` section, the demo protects `GET /orders/<id>` (a `read` on resource type `order`, permitted when `acr` is non-empty) and `GET /attribute-protected` (a `read` permitted when directory attribute `attr1` is `abc123`). Any other method on an order is a `write`, which the policy denies. 401 without a sign-in (`Sign in first`), 200 on a permit, and 403 on a deny and on unavailable. The signed-in home page and the account menu show the username in the label order above. The top bar links Demo home, Attribute-protected and Order 42 only while someone is signed in and a PEP is configured.
+With a `pep` section, the demo protects `GET /orders/<id>` (a `read` on resource type `order`, permitted when `acr` is non-empty) and `GET /attribute-protected` (always a `read` on resource type `attribute-protected`, id `attr1`, whatever the method, permitted when directory attribute `attr1` is `abc123`). Any other method on an order is a `write`, which the policy denies. 401 without a sign-in (`Sign in first`), 200 on a permit, and 403 on a deny and on unavailable. The signed-in home page and the account menu show the username in the label order above. The top bar links Demo home, Attribute-protected and Order 42 only while someone is signed in and a PEP is configured.
 
 One command sets it up:
 
@@ -250,7 +280,7 @@ One command sets it up:
 ADMIN_API_CLIENT_SECRET=… python scripts/configure_iya_sts.py --config demo/gnap.json --pep central   # or --pep (local)
 ```
 
-It registers the client, then does steps 2 to 6: the service account `pep-gnap-demo` (`--pep-name`, pattern `[A-Za-z0-9._-]{1,64}`), a key in `demo/generated/pep-key.pem`, certified and bound to the demo's application, the catalogue row `subject.acr` → `urn:example:acr`, and the application's own policy (PolicyId `urn:example:gnapdemo-orders`), which it enforces. The realm root is untouched. It writes `pep` (`name`, `mode`, `assertionKey`) into the configuration and keeps any other member already there. Run again to switch the mode: the account and the key are kept. The test user gets `attr1=abc123`. Defining that custom attribute uses one token with `admin:read admin:security`. A 403 that names a security administrator on that attribute write is not fatal.
+It registers the client, then does steps 2 to 6: the service account `pep-gnap-demo` (`--pep-name`, pattern `[A-Za-z0-9._-]{1,64}`), a key in `demo/generated/pep-key.pem`, certified and bound to the demo's application, the catalogue row `subject.acr` → `urn:example:acr`, and the application's own policy (PolicyId `urn:example:gnapdemo-orders`), which it enforces. The realm root is untouched. It writes `pep` (`name`, `mode`, `assertionKey`) into the configuration and keeps any other member already there. Run again to switch the mode: the account and the key are kept. The test user gets `attr1=abc123` on every run, with or without `--pep`. Defining that custom attribute uses one token with `admin:read admin:security`. A 403 that names a security administrator on that attribute write is not fatal.
 
 The shipped `demo/gnap.json` has no `pep` section until this script writes one.
 

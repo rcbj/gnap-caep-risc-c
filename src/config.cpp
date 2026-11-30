@@ -290,12 +290,18 @@ FullConfig resolve_full(const std::string& text, const std::string& base_dir) {
   if (signals_off) cfg.signals = 0;
   if (raw.has("pep") && raw.get("pep") != nullptr && raw.get("pep")->type != Type::Null) {
     if (raw.get("pep")->type != Type::Object) throw Error("config", "pep must be an object");
+#if !IYA_GNAP_HAS_PEP
+    // As the Rust library without its `pep` feature: a section this build cannot honour is
+    // refused, never ignored, so nothing runs unprotected that was meant to be protected.
+    throw Error("config", kNoPep);
+#else
     try {
       cfg.pep = build_pep(*raw.get("pep"), cfg.grant_endpoint, cfg.application, cfg.has_ssf, cfg.tls_ca, base_dir,
                           key->private_pem);
     } catch (const iya::pep::PepError& err) {
       throw Error("config", err.message.empty() ? std::string(err.what()) : err.message);
     }
+#endif
   }
   return cfg;
 }

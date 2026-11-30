@@ -12,7 +12,16 @@ COPY include include
 COPY src src
 COPY tests tests
 COPY scripts scripts
-RUN cmake -S . -B build && cmake --build build && ctest --test-dir build --output-on-failure
+# With the embedded PEP (IYA_GNAP_PEP=ON, the default): every PEP test runs and none skips.
+RUN cmake -S . -B build -DIYA_GNAP_PEP=ON && cmake --build build && ctest --test-dir build --output-on-failure
+# Without it: iya-pep-c is never fetched, the rest of the suite still passes, and a
+# pep section is refused at load (TestAPepSectionIsRefusedWithoutThePep).
+RUN cmake -S . -B build-nopep -DIYA_GNAP_PEP=OFF \
+    && cmake --build build-nopep \
+    && ctest --test-dir build-nopep --output-on-failure \
+    && test ! -e build-nopep/_deps/iya_pep-src \
+    && ! nm -C build-nopep/libiya_gnap.a | grep -q 'iya::pep::' \
+    && grep -q '#define IYA_GNAP_HAS_PEP 0' build-nopep/generated/include/iya/gnap_features.h
 # The installed package, static and shared, consumed through find_package.
 RUN sh tests/package/check.sh iya_gnap iya_gnap IYA_GNAP
 
@@ -24,7 +33,7 @@ COPY cmake cmake
 COPY include include
 COPY src src
 COPY tests tests
-RUN cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build --target gnap-demo
+RUN cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DIYA_GNAP_PEP=ON && cmake --build build --target gnap-demo
 
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends python3 ca-certificates && rm -rf /var/lib/apt/lists/*

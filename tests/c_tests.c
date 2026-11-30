@@ -939,6 +939,269 @@ static int test_poll(void) {
   return g_failures ? 1 : 0;
 }
 
+/* ---- The embedded PEP's C API (iya-sts#1206). These run in both builds: with the
+   PEP (no pep section here) and without it. tests/pep.cpp drives a real PEP. ---- */
+
+static iya_gnap_client* plain_client(const char* extra, iya_gnap_error* err) {
+  char* key = self_key(err);
+  char* escaped;
+  char* json;
+  size_t cap;
+  iya_gnap_client* client;
+  if (key == NULL) return NULL;
+  escaped = json_escape(key);
+  iya_gnap_free(key);
+  cap = strlen(escaped) + strlen(extra) + 512;
+  json = (char*)malloc(cap);
+  snprintf(json, cap,
+           "{\"grantEndpoint\":\"https://idp.example/realm/r1/gnap\",\"application\":\"app\","
+           "\"privateKey\":\"%s\",\"keyProof\":\"httpsig\"%s}",
+           escaped, extra);
+  free(escaped);
+  wipe(err);
+  client = iya_gnap_client_from_json(json, ".", err);
+  free(json);
+  return client;
+}
+
+static void access_of(iya_gnap_access* access, const char* action) {
+  memset(access, 0, sizeof *access);
+  access->action = action;
+  access->resource_type = "order";
+  access->resource_id = "42";
+}
+
+static int test_c_decide_no_pep(void) {
+  iya_gnap_error err;
+  iya_gnap_client* client;
+  iya_gnap_access access;
+  iya_gnap_decision decision;
+  memset(&err, 0, sizeof(err));
+  CHECK(iya_gnap_has_pep() == IYA_GNAP_HAS_PEP);
+  client = plain_client("", &err);
+  CHECK(client != NULL);
+  if (client == NULL) return 1;
+  access_of(&access, "read");
+  access.action_properties_json = "{\"method\":\"GET\"}";
+  access.resource_properties_json = "{\"owner\":\"ada\"}";
+  access.context_json = "{\"ip\":\"192.0.2.1\"}";
+  wipe(&err);
+  CHECK(iya_gnap_decide(client, "{\"sub\":\"s1\",\"uid\":\"ada\",\"claims\":{\"acr\":\"1\"}}", &access, &decision, &err) == 0);
+  CHECK(strcmp(decision.kind, "unavailable") == 0);
+  CHECK(decision.http_status == 403 && decision.permit == 0);
+  CHECK(strcmp(decision.why, "no pep section is configured") == 0);
+  CHECK(decision.obligations_json != NULL && strcmp(decision.obligations_json, "[]") == 0);
+  CHECK(decision.advice_json != NULL && strcmp(decision.advice_json, "[]") == 0);
+  iya_gnap_decision_free(&decision);
+  /* No signed-in person is a Deny, not a fault. */
+  wipe(&err);
+  CHECK(iya_gnap_decide(client, NULL, &access, &decision, &err) == 0);
+  CHECK(strcmp(decision.kind, "deny") == 0 && decision.http_status == 403);
+  iya_gnap_decision_free(&decision);
+  /* Bad arguments fail the call with code config. */
+  access.context_json = "[1]";
+  wipe(&err);
+  CHECK(iya_gnap_decide(client, "{\"sub\":\"s1\"}", &access, &decision, &err) == -1);
+  CHECK(err.failed == 1 && err.code != NULL && strcmp(err.code, "config") == 0);
+  CHECK(contains(err.message, "access.context_json must be a JSON object"));
+  access.context_json = "{not json";
+  wipe(&err);
+  CHECK(iya_gnap_decide(client, "{\"sub\":\"s1\"}", &access, &decision, &err) == -1);
+  CHECK(contains(err.message, "access.context_json is not JSON"));
+  wipe(&err);
+  CHECK(iya_gnap_decide(client, "{\"sub\":\"s1\"}", NULL, &decision, &err) == -1);
+  CHECK(contains(err.message, "access is required"));
+  wipe(&err);
+  CHECK(iya_gnap_decide(client, "{\"sub\":\"s1\",\"claims\":[]}", NULL, &decision, &err) == -1);
+  access_of(&access, "read");
+  wipe(&err);
+  CHECK(iya_gnap_decide(client, "{\"sub\":\"s1\",\"claims\":[]}", &access, &decision, &err) == -1);
+  CHECK(contains(err.message, "subject_json.claims must be a JSON object"));
+  wipe(&err);
+  CHECK(iya_gnap_decide(NULL, "{}", &access, &decision, &err) == -1);
+  iya_gnap_client_free(client);
+  wipe(&err);
+  return g_failures ? 1 : 0;
+}
+
+static int test_c_decide_grant(void) {
+  iya_gnap_error err;
+  iya_gnap_client* client;
+  iya_gnap_grant* done;
+  iya_gnap_grant* rotated;
+  iya_gnap_access access;
+  iya_gnap_decision decision;
+  char pending[256];
+  char nonce[256];
+  char digest[256];
+  const char* keys[] = {"hash", "interact_ref"};
+  const char* values[2];
+  const char* allowed[1];
+  memset(&err, 0, sizeof(err));
+  CHECK(harness_auth_start() == 0);
+  harness_auth_reset();
+  client = open_client("httpsig", &err);
+  CHECK(client != NULL);
+  if (client == NULL) return 1;
+  CHECK(started(client, pending, sizeof(pending), nonce, sizeof(nonce), &err) == 0);
+  CHECK(digest_for(nonce, "ref-1", digest, sizeof(digest), &err) == 0);
+  values[0] = digest;
+  values[1] = "ref-1";
+  allowed[0] = pending;
+  wipe(&err);
+  done = iya_gnap_finish_redirect_pairs(client, keys, values, 2, allowed, 1, &err);
+  CHECK(done != NULL);
+  if (done == NULL) return 1;
+  access_of(&access, "read");
+  /* An open grant is asked about; with no pep section that is unavailable. */
+  wipe(&err);
+  CHECK(iya_gnap_decide_grant(client, done, &access, &decision, &err) == 0);
+  CHECK(strcmp(decision.kind, "unavailable") == 0 && decision.http_status == 403);
+  CHECK(strcmp(decision.why, "no pep section is configured") == 0);
+  iya_gnap_decision_free(&decision);
+  /* An expired grant is a Deny without asking. */
+  wipe(&err);
+  rotated = iya_gnap_rotate(client, done, &err);
+  CHECK(rotated != NULL);
+  if (rotated != NULL) {
+    iya_gnap_grant_set_expires_at(rotated, 1);
+    wipe(&err);
+    CHECK(iya_gnap_decide_grant(client, rotated, &access, &decision, &err) == 0);
+    CHECK(strcmp(decision.kind, "deny") == 0);
+    CHECK(strcmp(decision.why, "the grant's access token has expired") == 0);
+    iya_gnap_decision_free(&decision);
+    iya_gnap_grant_set_expires_at(rotated, 1.0e15);
+    /* A grant revoked through this client is a Deny without asking. */
+    wipe(&err);
+    CHECK(iya_gnap_revoke(client, rotated, &err) == 0);
+    wipe(&err);
+    CHECK(iya_gnap_decide_grant(client, rotated, &access, &decision, &err) == 0);
+    CHECK(strcmp(decision.kind, "deny") == 0 && decision.http_status == 403 && decision.permit == 0);
+    CHECK(strcmp(decision.why, "the grant was revoked") == 0);
+    iya_gnap_decision_free(&decision);
+    iya_gnap_grant_free(rotated);
+  }
+  wipe(&err);
+  CHECK(iya_gnap_decide_grant(client, NULL, &access, &decision, &err) == -1);
+  CHECK(contains(err.message, "grant is null"));
+  iya_gnap_grant_free(done);
+  iya_gnap_client_free(client);
+  wipe(&err);
+  return g_failures ? 1 : 0;
+}
+
+static int test_c_pep_status_empty(void) {
+  iya_gnap_error err;
+  iya_gnap_client* client;
+  char* status = NULL;
+  memset(&err, 0, sizeof(err));
+  client = plain_client("", &err);
+  CHECK(client != NULL);
+  if (client == NULL) return 1;
+  wipe(&err);
+  CHECK(iya_gnap_pep_status(client, &status, &err) == 0);
+  CHECK(status != NULL && strcmp(status, "{}") == 0);
+  iya_gnap_string_free(status);
+  wipe(&err);
+  CHECK(iya_gnap_pep_status(client, NULL, &err) == -1);
+  CHECK(err.code != NULL && strcmp(err.code, "config") == 0);
+  iya_gnap_client_free(client);
+  wipe(&err);
+  return g_failures ? 1 : 0;
+}
+
+static int test_c_receiver_options(void) {
+  iya_gnap_error err;
+  iya_gnap_receiver_options options;
+  iya_gnap_receiver* receiver;
+  char create_body[kBody];
+  int i;
+  memset(&err, 0, sizeof(err));
+  memset(&options, 0x5a, sizeof options);
+  iya_gnap_receiver_options_init(&options);
+  CHECK(options.add_subjects == 1);
+  CHECK(options.transmitter == NULL && options.tls_ca == NULL && options.tls_cert == NULL && options.tls_key == NULL);
+  CHECK(options.description == NULL && options.pep_of == NULL && options.poll_interval_ms == 0);
+  wipe(&err);
+  CHECK(iya_gnap_receiver_create(NULL, on_end, NULL, poll_headers, NULL, &err) == NULL);
+  CHECK(err.code != NULL && strcmp(err.code, "config") == 0);
+  options.tls_cert = "/nonexistent/cert.pem";
+  wipe(&err);
+  CHECK(iya_gnap_receiver_create(&options, on_end, NULL, poll_headers, NULL, &err) == NULL);
+  CHECK(contains(err.message, "tls_cert and tls_key go together"));
+  options.tls_cert = NULL;
+  reset_rec();
+  CHECK(harness_tx_start() == 0);
+  options.transmitter = harness_tx_base();
+  options.poll_interval_ms = 60000;
+  options.description = "the gnap demo's stream";
+  options.add_subjects = 0;
+  wipe(&err);
+  receiver = iya_gnap_receiver_create(&options, on_end, NULL, poll_headers, NULL, &err);
+  if (receiver == NULL) fprintf(stderr, "receiver: %s\n", err.message ? err.message : "");
+  CHECK(receiver != NULL);
+  if (receiver == NULL) return 1;
+  wipe(&err);
+  CHECK(iya_gnap_receiver_start(receiver, &err) == 0);
+  iya_gnap_receiver_stop(receiver);
+  create_body[0] = '\0';
+  pthread_mutex_lock(&rec_mu);
+  for (i = 0; i < rec_n; i++) {
+    size_t len = strlen(rec_url[i]);
+    if (strcmp(rec_method[i], "POST") == 0 && len >= 11 && strcmp(rec_url[i] + len - 11, "/ssf/stream") == 0) {
+      snprintf(create_body, sizeof(create_body), "%s", rec_body[i]);
+    }
+  }
+  pthread_mutex_unlock(&rec_mu);
+  CHECK(contains(create_body, "\"description\":\"the gnap demo's stream\""));
+  CHECK(harness_tx_streams() == 1);
+  iya_gnap_receiver_free(receiver);
+  wipe(&err);
+  return g_failures ? 1 : 0;
+}
+
+static int test_c_decision_free_twice(void) {
+  iya_gnap_decision decision;
+  memset(&decision, 0, sizeof decision);
+  decision.obligations_json = (char*)malloc(3);
+  decision.advice_json = (char*)malloc(3);
+  memcpy(decision.obligations_json, "[]", 3);
+  memcpy(decision.advice_json, "[]", 3);
+  iya_gnap_decision_free(&decision);
+  CHECK(decision.obligations_json == NULL && decision.advice_json == NULL);
+  iya_gnap_decision_free(&decision);
+  iya_gnap_decision_free(NULL);
+  iya_gnap_string_free(NULL);
+  return g_failures ? 1 : 0;
+}
+
+/* Built without the PEP (-DIYA_GNAP_PEP=OFF), a pep section is refused at load, naming
+   how to enable it, as the Rust library does without its `pep` feature. */
+static int test_pep_refused_without_pep(void) {
+  iya_gnap_error err;
+  iya_gnap_client* client;
+  char* access = NULL;
+  char* transmitter = NULL;
+  int signals = 0;
+  int poll = 0;
+  memset(&err, 0, sizeof(err));
+  CHECK(iya_gnap_has_pep() == 0);
+  client = plain_client(",\"pep\":{\"name\":\"pep-gnap\",\"assertionKey\":\"pep.pem\"}", &err);
+  CHECK(client == NULL);
+  CHECK(err.code != NULL && strcmp(err.code, "config") == 0);
+  CHECK(err.message != NULL &&
+        strcmp(err.message, "pep is configured, and this build has no embedded PEP (build with -DIYA_GNAP_PEP=ON)") == 0);
+  if (client != NULL) iya_gnap_client_free(client);
+  CHECK(resolve_extra(",\"pep\":{\"name\":\"pep-gnap\"}", &access, &signals, &transmitter, &poll, &err) == -1);
+  CHECK(contains(err.message, "this build has no embedded PEP"));
+  /* A null pep is no section, as before. */
+  CHECK(resolve_extra(",\"pep\":null", &access, &signals, &transmitter, &poll, &err) == 0);
+  iya_gnap_free(access);
+  iya_gnap_free(transmitter);
+  wipe(&err);
+  return g_failures ? 1 : 0;
+}
+
 int main(int argc, char** argv) {
   const char* name;
   int rc = 2;
@@ -962,6 +1225,12 @@ int main(int argc, char** argv) {
   else if (strcmp(name, "TestVerifiesASETAndRefusesAnotherKey") == 0) rc = test_set();
   else if (strcmp(name, "TestReadsSubjectForms") == 0) rc = test_subjects();
   else if (strcmp(name, "TestPollsWithTheGNAPTokenAndAcknowledges") == 0) rc = test_poll();
+  else if (strcmp(name, "TestCDecideWithoutAPepIsUnavailableAnd403") == 0) rc = test_c_decide_no_pep();
+  else if (strcmp(name, "TestCDecideGrantDeniesAnEndedGrantWithoutAsking") == 0) rc = test_c_decide_grant();
+  else if (strcmp(name, "TestCPepStatusIsEmptyWithoutAPepSection") == 0) rc = test_c_pep_status_empty();
+  else if (strcmp(name, "TestCReceiverOptionsDefaultsAndCreate") == 0) rc = test_c_receiver_options();
+  else if (strcmp(name, "TestCDecisionFreeIsSafeTwice") == 0) rc = test_c_decision_free_twice();
+  else if (strcmp(name, "TestAPepSectionIsRefusedWithoutThePep") == 0) rc = test_pep_refused_without_pep();
   harness_auth_stop();
   harness_tx_stop();
   if (g_failures != 0) return 1;
