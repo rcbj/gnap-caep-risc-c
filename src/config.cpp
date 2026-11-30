@@ -3,6 +3,7 @@
 
 #include "full.hpp"
 
+#include "pep.hpp"
 #include "url.hpp"
 #include "util.hpp"
 
@@ -270,6 +271,13 @@ FullConfig resolve_full(const std::string& text, const std::string& base_dir) {
           is_number(raw_ssf->get("pollIntervalMs"))) {
         cfg.poll_interval_ms = static_cast<int>(raw_ssf->get("pollIntervalMs")->as_float());
       }
+      if (raw_ssf != nullptr && raw_ssf->type == Type::Object && raw_ssf->has("addSubjects")) {
+        bool flag = true;
+        if (!exact_bool(raw_ssf->get("addSubjects"), flag)) {
+          throw Error("config", "ssf.addSubjects must be true or false");
+        }
+        cfg.add_subjects = flag;
+      }
     }
   }
   if (const Json* display = raw.get("display"); display != nullptr && display->type == Type::Object) {
@@ -280,6 +288,15 @@ FullConfig resolve_full(const std::string& text, const std::string& base_dir) {
   std::string class_id = jstr_key(raw, "classId");
   if (!class_id.empty()) cfg.class_id = class_id;
   if (signals_off) cfg.signals = 0;
+  if (raw.has("pep") && raw.get("pep") != nullptr && raw.get("pep")->type != Type::Null) {
+    if (raw.get("pep")->type != Type::Object) throw Error("config", "pep must be an object");
+    try {
+      cfg.pep = build_pep(*raw.get("pep"), cfg.grant_endpoint, cfg.application, cfg.has_ssf, cfg.tls_ca, base_dir,
+                          key->private_pem);
+    } catch (const iya::pep::PepError& err) {
+      throw Error("config", err.message.empty() ? std::string(err.what()) : err.message);
+    }
+  }
   return cfg;
 }
 

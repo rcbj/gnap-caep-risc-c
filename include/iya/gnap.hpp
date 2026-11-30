@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include "iya/pep.hpp"
+
 #include <functional>
 #include <map>
 #include <memory>
@@ -64,6 +66,10 @@ struct Subject {
   std::string name;
   std::string sid;
   bool assertion_verified = false;
+  std::string claims_json = "{}";
+  std::string preferred_username;
+  std::string acr;
+  std::vector<std::string> amr;
 };
 
 struct Grant {
@@ -151,6 +157,11 @@ class Client {
   Grant rotate(const Grant& grant);
   void revoke(const Grant& grant);
   Grant ensure_fresh(Grant grant);
+  iya::pep::Decision decide(const Subject& person, const iya::pep::Access& access);
+  iya::pep::Decision decide_grant(const Grant& grant, const iya::pep::Access& access);
+  void remember_revoked(const std::string& continuation_uri);
+  iya::pep::Pep* pep() const;
+  bool add_subjects() const;
 
   struct Impl;
 
@@ -180,6 +191,8 @@ class SignalsReceiver {
   void track(const std::string& local_id, const std::string& person, const std::string& email,
              const std::string& idp_session);
   void untrack(const std::string& local_id);
+  void use_pep(iya::pep::Pep* pep);
+  void set_add_subjects(bool add);
   void set_tls(const TlsOpt& tls);
   void verify_stream(const std::string& state);
   std::string stream_id() const;

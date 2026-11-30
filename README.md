@@ -12,7 +12,7 @@ The protocol is implemented once, in C++. `iya::gnap::Client` and `iya::gnap::Si
 docker build --target test .
 ```
 
-The `test` stage compiles the library and runs the suite. GitHub Actions uses that command. The demo image does not run the suite. `tests/trust.cpp` serves HTTPS from a four-certificate chain shaped like iya-sts's and checks that the whole `tlsCa` chain file is the trust store (another root is refused; a file holding exactly the presented leaf pins it), that a forged leaf followed by the real CA certificates is refused, that the host name is verified with `tlsCa` and with the system roots (right chain, wrong name refused; a DNS name and `127.0.0.1` via an IP SAN accepted), that the `mtls` proof presents its registered self-signed certificate when the server's CertificateRequest names only its own CA, and that `scripts/trust_chain.py` writes the whole chain from `GET /tls/server-certificate` and from the handshake.
+The `test` stage compiles the library and runs the suite. GitHub Actions uses that command. The demo image does not run the suite. The `test` and `build` stages (both `debian:bookworm`) install `git` and `ca-certificates` and clone [`iya-pep-c`](https://github.com/rcbj/iya-pep-c) at commit `c4f2c3adbd704d3c5d567cecc4e304d3b09dc622` through CMake FetchContent. A fetch that fails is left failed. The PEP tests do not skip. `tests/trust.cpp` serves HTTPS from a four-certificate chain shaped like iya-sts's and checks that the whole `tlsCa` chain file is the trust store (another root is refused; a file holding exactly the presented leaf pins it), that a forged leaf followed by the real CA certificates is refused, that the host name is verified with `tlsCa` and with the system roots (right chain, wrong name refused; a DNS name and `127.0.0.1` via an IP SAN accepted), that the `mtls` proof presents its registered self-signed certificate when the server's CertificateRequest names only its own CA, and that `scripts/trust_chain.py` writes the whole chain from `GET /tls/server-certificate` and from the handshake.
 
 ## Live iya-sts test and the nightly suite
 
@@ -22,7 +22,7 @@ python3 scripts/live_iya_sts.py
 
 The script starts the latest `main` of iya-sts in a container (memory mode, no persistence, no clustering), makes the client key and self-signed certificate with openssl in the demo image, registers the demo with it, signs in through the demo, emits CAEP `credential-change` and then `session-revoked`, and requires the demo's `GET /live-status` to show both, the second one with the local session ended. It prints JSON ending in `"ok": true`. `IYA_STS_URL` uses an iya-sts that is already running (and does not stop it), `IYA_STS_IMAGE` starts a fresh container from that image, and otherwise iya-sts `main` is cloned and built. `LIVE_STS_PORT` (default 18527) and `LIVE_DEMO_PORT` (default 18627) are the host ports; 3000, 8081 and 18481-18495 are refused. Always use a fresh iya-sts: a second run against an already-registered GNAP application is refused. The library and the demo build and run only in containers; the script needs the host's `python3` (standard library) and Docker.
 
-`GET /live-status` answers `{"signedIn", "subject", "receiver", "events": [{"type", "jti"}]}` and never a token. The demo tracks every grant by its grant id. When a `session-revoked` event matches no tracked session, the demo ends its one local session and untracks it.
+`GET /live-status` answers `{"signedIn", "subject", "receiver", "events": [{"type", "jti"}]}` and, when a `pep` section is configured, a `pep` object (`mode`, `registered`, `holdsPolicy`, `policyCount`, `eventsReceived`, `syncToken`, `lastError`). It never carries a token. `subject` is the directory uid, then the ID token `username` claim, `preferred_username`, email, name, and `sub`. The demo tracks every grant by its grant id. When a `session-revoked` event matches no tracked session, the demo ends its one local session and untracks it.
 
 `.github/workflows/nightly.yml` runs the unit suite and the live script every day at 07:46 UTC (`46 7 * * *`), and on demand. Push and pull-request CI stays in `tests.yml`.
 
@@ -45,8 +45,8 @@ find_package(iya_gnap REQUIRED)
 target_link_libraries(app PRIVATE iya::gnap)
 ```
 
-The package finds the library's own dependencies, and the target carries the include
-directory and C++17. The Docker test stage checks this: it installs the static and the shared
+The package finds the library's own dependencies, including `iya_pep` (`find_dependency(iya_pep)`), and the target carries the include
+directory and C++17. Installing this library also installs `iya-pep-c` into the same prefix, because FetchContent builds it as a subdirectory. The Docker test stage checks this: it installs the static and the shared
 library and builds the C++ smoke test against each through `find_package` (`tests/package/`).
 
 A pull request merged into `main` releases the library after the test workflow succeeds on that commit: `release.yml` tags `v<VERSION>` and makes a GitHub Release, whose source archive is what a package recipe (such as a ConanCenter one) builds from. A direct push does not release. A tag that already exists stays. A pull request into `main` that changes the library must raise `VERSION`, which the CMake project, the package and the tag all read: `version-check.yml` fails it otherwise, so the bump lands on `develop` first. `release.yml` then tags the merge commit on `main`, and a change to tests, the demo, or the docs releases nothing.
@@ -107,7 +107,7 @@ auto done = client.finish_redirect(query, {started.pending_id});
 
 ## JSON keys
 
-`grantEndpoint`, `transmitterIssuer`, `idTokenIssuer`, `application`, `display`, `access`, `subIdFormats`, `assertionFormats`, `keyProof`, `privateKey`, `certificate`, `finishUri`, `finishMethod`, `interactionStart`, `tlsCa` (the authorization server's TLS listener CA trust chain, see below), and `ssf` (`transmitter`, `pollIntervalMs`). `privateKey` and `certificate` are PEM, `file:`, or `env:`. `keyProof` is `mtls`, `httpsig`, or `jwsd`.
+`grantEndpoint`, `transmitterIssuer`, `idTokenIssuer`, `application`, `display`, `access`, `subIdFormats`, `assertionFormats`, `keyProof`, `privateKey`, `certificate`, `finishUri`, `finishMethod`, `interactionStart`, `tlsCa` (the authorization server's TLS listener CA trust chain, see below), `ssf` (`transmitter`, `pollIntervalMs`, `addSubjects`), and `pep` (`name`, `mode`, `assertionKey`, and the members in [docs/remote-pep.md](docs/remote-pep.md)). `privateKey` and `certificate` are PEM, `file:`, or `env:`. `keyProof` is `mtls`, `httpsig`, or `jwsd`. The PEP is off unless `pep` is present.
 
 ## Signals
 
@@ -117,21 +117,23 @@ auto done = client.finish_redirect(query, {started.pending_id});
 
 `ssf.pollIntervalMs` is the poll interval in milliseconds.
 
+`ssf.addSubjects` defaults to true. `false` turns off Add Subject and Remove Subject. Any other value fails with `ssf.addSubjects must be true or false`. The member is read only when signals are on and a transmitter is configured, so `signals: false` keeps the default. The resolved configuration does not include `addSubjects`.
+
 ## Demo
 
 ```bash
 docker compose up --build
 ```
 
-`PORT` defaults to 3000 and is the bind port. The demo listens on `PORT`. Loopback finish and display URLs follow `PORT`. Any other host is left as written. `PUBLIC_URL` or `--public-url` replaces the origin and keeps the path. `GET /healthz` returns `ok`. The home page has a sign-in control; `/login` starts a grant, `/callback` finishes it, `POST /logout` signs out, and `GET /live-status` reports the sign-in and the accepted Shared Signals events as JSON, without tokens.
+`PORT` defaults to 3000 and is the bind port. The demo listens on `PORT`. Loopback finish and display URLs follow `PORT`. Any other host is left as written. `PUBLIC_URL` or `--public-url` replaces the origin and keeps the path. `GET /healthz` returns `ok`. The home page has a sign-in control; `/login` starts a grant, `/callback` finishes it, `POST /logout` signs out, and `GET /live-status` reports the sign-in and the accepted Shared Signals events as JSON, without tokens. With a `pep` section the signed-in bar links Demo home, Attribute-protected and Order 42, and shows the username (directory uid, then the `username` claim, `preferred_username`, email, name, `sub`). `GET /attribute-protected` is a `read` on `attribute-protected` and needs `attr1` equal to `abc123`. `GET /orders/<id>` is a `read` on an `order` and needs a sign-in whose `acr` is non-empty. Any other method on `/orders/<id>` is a `write`. Both pages are 401 when signed out. A permit is 200. Every other PEP answer is 403. `GET /pep-status` is 401 when signed out and otherwise `{registered, mode, policy: {held}}`.
 
-The shipped `demo/gnap.json` leaves `signals` on by omitting the key. Key material is `file:` or `env:` and is not in the tree. Register the application with:
+The shipped `demo/gnap.json` leaves `signals` on by omitting the key and has no `pep` section until the install script is given `--pep`. Key material is `file:` or `env:` and is not in the tree. Register the application with:
 
 ```bash
 ADMIN_API_CLIENT_SECRET=… python scripts/configure_iya_sts.py --config demo/gnap.json
 ```
 
-It also writes the trust chain to `demo/generated/idp-ca.pem`; rebuild the demo image afterwards (`docker compose up --build`). A generated test-user password is never printed: it is written to `demo/generated/<user>.password` (mode 0600) and only that path is printed. `--dry-run` prints the admin API calls and sends nothing. When the `gnap-demo` container is running, its `PORT` wins over the shell `PORT`.
+It also writes the trust chain to `demo/generated/idp-ca.pem`; rebuild the demo image afterwards (`docker compose up --build`). A generated test-user password is never printed: it is written to `demo/generated/<user>.password` (mode 0600) and only that path is printed. `--dry-run` prints the admin API calls and sends nothing. `generate-key` still runs before `configure --pep`: the client private key must already exist, and `--pep` creates the PEP key itself. `--pep` (local) or `--pep central` writes the PEP section, the catalogue row `subject.acr` → `urn:example:acr`, and the application's own policy. When `keyProof` is `mtls` and the realm checks GNAP mutual TLS by PKI, the script still replaces the generated key with a realm-issued certificate whose common name is readable. When the `gnap-demo` container is running, its `PORT` wins over the shell `PORT`. The nightly live script does not pass `--pep`. See [docs/remote-pep.md](docs/remote-pep.md).
 
 ## License
 
