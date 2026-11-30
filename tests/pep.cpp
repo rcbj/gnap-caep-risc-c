@@ -803,22 +803,29 @@ int test_reused_stream() {
   return rc;
 }
 
+// Rust's the_peps_stream_state_follows_the_polls: the PEP's view of its event
+// stream follows the receiver. Nothing before it starts (down, signals being
+// on), what the stream carries once it starts, down after a failed poll (the
+// PEP polls its own policies then), back after a good one, and down again once
+// stopped.
 int test_stream_state() {
   HttpServer server;
   TxState state;
   CHECK(start_tx(server, state) == 0);
-  {
-    std::lock_guard<std::mutex> lock(state.mu);
-    state.polls_fail = 1;
-  }
   TempDir dir;
   auto key = create_self_signed("pep", {}, {});
   std::string key_path = dir.file("pep.pem");
   CHECK(write_file(key_path, key.private_key_pem));
-  auto pep = make_pep(key_path, iya::pep::Mode::Local, "demo-app", 0);
+  auto config = iya::pep::PepConfig::New("pep-test", iya::pep::Mode::Local, key_path, "https://sts.example", "demo-app");
+  config.signals = true;
+  auto pep = iya::pep::Pep::Create(std::move(config));
   auto receiver = make_receiver(state.base, &pep);
+  auto stream_state = [&pep] { return std::string(iya::pep::EventStreamName(pep.GetStatus().event_stream)); };
   int rc = 0;
   try {
+    CHECK(stream_state() == "down");
+    // start() returns once the background thread's first poll has landed, so
+    // the polls below are this test's own.
     receiver.start();
     bool asked = false;
     {
@@ -827,11 +834,32 @@ int test_stream_state() {
       asked = event_listed(state.streams.back());
     }
     CHECK(asked);
-    CHECK(std::string(iya::pep::EventStreamName(pep.GetStatus().event_stream)) == "down");
-    CHECK(receiver.poll_once() == false || true);
-    CHECK(std::string(iya::pep::EventStreamName(pep.GetStatus().event_stream)) == "requested");
+    CHECK(stream_state() == "requested");
+    {
+      std::lock_guard<std::mutex> lock(state.mu);
+      state.polls_fail = 1;
+    }
+    bool failed = false;
+    try {
+      receiver.poll_once();
+    } catch (const std::exception&) {
+      failed = true;
+    }
+    CHECK(failed);
+    CHECK(stream_state() == "down");
+    bool more = true;
+    bool good = true;
+    try {
+      more = receiver.poll_once();
+    } catch (const std::exception& err) {
+      std::fprintf(stderr, "stream state: the good poll failed: %s\n", err.what());
+      good = false;
+    }
+    CHECK(good);
+    CHECK(!more);
+    CHECK(stream_state() == "requested");
     receiver.stop();
-    CHECK(std::string(iya::pep::EventStreamName(pep.GetStatus().event_stream)) == "down");
+    CHECK(stream_state() == "down");
   } catch (const std::exception& err) {
     std::fprintf(stderr, "stream state: %s\n", err.what());
     rc = 1;
