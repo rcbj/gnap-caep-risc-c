@@ -20,6 +20,7 @@
 
 #include <cctype>
 #include <condition_variable>
+#include <exception>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -32,6 +33,20 @@
 #include <utility>
 #include <vector>
 #include <deque>
+
+#ifdef IYA_GNAP_DEMO_FLOW
+namespace iya_demo_flow {
+struct Answer {
+  int status = 0;
+  std::string location;
+  std::string body;
+};
+void Prepare(const std::string& config_path);
+std::string Seed(const std::string& username);
+Answer Call(const std::string& method, const std::string& target, const std::string& cookie);
+void Shutdown();
+}  // namespace iya_demo_flow
+#endif
 
 namespace {
 
@@ -49,6 +64,7 @@ using iya::gnap::jstr_key;
 using iya::gnap::parse_absolute;
 #if IYA_GNAP_HAS_PEP
 using iya::gnap::pep_live_view;
+using iya::gnap::pep_status_json;
 #endif
 using iya::gnap::read_text_file_ok;
 using iya::gnap::subject_label;
@@ -70,6 +86,60 @@ std::string trim_copy(const std::string& value) {
 std::string trim_right_slash(std::string value) {
   while (!value.empty() && value.back() == '/') value.pop_back();
   return value;
+}
+
+std::string query_value(const std::string& query, const std::string& key) {
+  size_t i = 0;
+  while (i < query.size()) {
+    auto amp = query.find('&', i);
+    std::string pair = query.substr(i, amp == std::string::npos ? std::string::npos : amp - i);
+    auto eq = pair.find('=');
+    std::string name = eq == std::string::npos ? pair : pair.substr(0, eq);
+    std::string value = eq == std::string::npos ? std::string() : pair.substr(eq + 1);
+    if (name == key) return value;
+    if (amp == std::string::npos) break;
+    i = amp + 1;
+  }
+  return "";
+}
+
+std::string page_tab(const std::string& query) {
+  std::string tab = query_value(query, "tab");
+  if (tab == "events" || tab == "pep") return tab;
+  return "identity";
+}
+
+std::string section_tabs(const std::string& active, size_t count) {
+  auto link = [&](const std::string& id, const std::string& label) {
+    std::string selected = id == active ? "true" : "false";
+    return "<a class=\"page-tab\" role=\"tab\" href=\"/?tab=" + id + "\" aria-selected=\"" + selected + "\">" + label + "</a>";
+  };
+  std::string shown = count == 0 ? std::string() : std::to_string(count);
+  std::string events = "CAEP &amp; RISC events <span class=\"count\" id=\"signal-count\">" + shown + "</span>";
+  return "<nav class=\"page-tabs\" role=\"tablist\" aria-label=\"Sections\">" + link("identity", "Identity") +
+         link("events", events) + link("pep", "Policy enforcement") + "</nav>";
+}
+
+std::string json_shown(const Json& value) {
+  if (value.type == Type::String || value.type == Type::Number) return value.text;
+  if (value.type == Type::Bool) return value.b ? "true" : "false";
+  if (value.type == Type::Null) return "";
+  return value.dump();
+}
+
+std::string html_escape(const std::string& value);
+
+std::string policy_rows(const Json& status) {
+  static const char* keys[] = {"name",        "mode",         "application", "registered", "running",
+                               "holdsPolicy", "policyCount",  "syncToken",   "eventStream", "eventsReceived",
+                               "decisions",   "allowed",      "refused",     "denied",      "unavailable", "lastError"};
+  std::string rows;
+  for (const char* key : keys) {
+    const Json* value = status.get(key);
+    if (value == nullptr || value->type == Type::Null) continue;
+    rows += "<tr><th>" + html_escape(key) + "</th><td>" + html_escape(json_shown(*value)) + "</td></tr>";
+  }
+  return rows;
 }
 
 std::string html_escape(const std::string& value) {
@@ -643,13 +713,69 @@ struct Demo {
     respond(fd, 303, "See Other", "", "", headers);
   }
 
+  size_t event_count() {
+    std::lock_guard<std::mutex> lock(session_mu);
+    return live_events.size();
+  }
+
+  std::string events_panel(const std::string& verify) {
+    std::vector<std::pair<std::string, std::string>> copy;
+    std::string state;
+    {
+      std::lock_guard<std::mutex> lock(session_mu);
+      copy = live_events;
+      state = receiver_state;
+    }
+    std::string notice;
+    if (verify == "sent") {
+      notice = "<p class=\"notice\">A verification event was requested; it appears below when the transmitter sends it.</p>";
+    } else if (verify == "refused") {
+      notice = "<p class=\"problem\">The transmitter refused the verification request.</p>";
+    }
+    std::string items;
+    for (auto it = copy.rbegin(); it != copy.rend(); ++it) {
+      items += "<li class=\"log-item\"><p>" + html_escape(it->first) + "</p>";
+      if (!it->second.empty()) items += "<p><small>jti " + html_escape(it->second) + "</small></p>";
+      items += "</li>";
+    }
+    if (items.empty()) items = "<li class=\"empty\">No CAEP or RISC event yet.</li>";
+    return notice + "<p><small>Shared Signals: " + html_escape(state) + "</small></p>" +
+           "<form method=\"post\" action=\"/signals/verify\"><button type=\"submit\">Request verification event</button></form>" +
+           "<ul class=\"log\" id=\"log\">" + items + "</ul>";
+  }
+
+  std::string policy_panel() {
+#if IYA_GNAP_HAS_PEP
+    iya::pep::Pep* pep = nullptr;
+    {
+      std::lock_guard<std::mutex> lock(session_mu);
+      if (client) pep = client->pep();
+    }
+    if (pep != nullptr) {
+      Json live = pep_live_view(pep->GetStatus());
+      Json full = pep_status_json(pep);
+      for (const auto& field : live.obj) {
+        if (!full.has(field.first)) full.set(field.first, field.second);
+      }
+      std::string rows = policy_rows(full);
+      if (!rows.empty()) return "<h2>Policy enforcement</h2><table class=\"facts\">" + rows + "</table>";
+    }
+#endif
+    return "<h2>Policy enforcement</h2><p>No policy enforcement point is configured.</p>";
+  }
+
   void home(int fd, const Request& req) {
     Session opened;
     if (session_of(req, opened)) {
       std::string who = subject_label(opened.person);
+      std::string tab = page_tab(req.query);
+      std::string panel = "<p>Signed in as " + html_escape(who) + "</p>";
+      if (tab == "events") panel = events_panel(query_value(req.query, "verify"));
+      else if (tab == "pep") panel = policy_panel();
       html(fd, 200, "Signed in",
-           "<h1>Signed in</h1><p>Signed in as " + html_escape(who) +
-               "</p><form method=\"post\" action=\"/logout\"><button type=\"submit\">Sign out</button></form>",
+           "<h1>Signed in</h1>" + section_tabs(tab, event_count()) + "<div role=\"tabpanel\" id=\"panel\" data-tab=\"" +
+               tab + "\">" + panel +
+               "</div><form method=\"post\" action=\"/logout\"><button type=\"submit\">Sign out</button></form>",
            {}, &opened);
       return;
     }
@@ -911,6 +1037,37 @@ struct Demo {
       logout(fd, req);
       return;
     }
+    if (req.path == "/signals/verify" && req.method == "POST") {
+      Session opened;
+      if (!session_of(req, opened)) {
+        respond(fd, 303, "See Other", "", "", {{"Location", "/"}, {"Cache-Control", "no-store"}});
+        return;
+      }
+      ensure_receiver();
+      iya::gnap::SignalsReceiver* rx = nullptr;
+      {
+        std::lock_guard<std::mutex> lock(session_mu);
+        rx = receiver.get();
+      }
+      std::string outcome = "refused";
+      if (rx != nullptr) {
+        try {
+          unsigned char buf[8];
+          RAND_bytes(buf, sizeof buf);
+          rx->verify_stream(b64url_encode(buf, sizeof buf));
+          try {
+            rx->poll_once();
+          } catch (const std::exception&) {
+          }
+          outcome = "sent";
+        } catch (const std::exception& ex) {
+          std::printf("ssf: verification request refused: %s\n", ex.what());
+        }
+      }
+      respond(fd, 303, "See Other", "", "",
+              {{"Location", "/?tab=events&verify=" + outcome}, {"Cache-Control", "no-store"}});
+      return;
+    }
     if (req.path == "/gnap/push" && req.method == "POST") {
       push(fd, req);
       return;
@@ -939,6 +1096,119 @@ struct Demo {
   }
 };
 
+#ifdef IYA_GNAP_DEMO_FLOW
+Demo* g_flow_demo = nullptr;
+
+void FlowPrepare(const std::string& config_path) {
+  g_flow_demo = new Demo();
+  g_flow_demo->config_path = config_path;
+  g_flow_demo->config_dir = dir_of(config_path);
+  g_flow_demo->public_dir = g_flow_demo->config_dir + "/public";
+  g_flow_demo->port.clear();
+  g_flow_demo->public_given = false;
+  g_flow_demo->secret.assign(32, 's');
+  std::string error;
+  if (g_flow_demo->gnap(error) == nullptr) throw Error("test", error.empty() ? "the GNAP client did not start" : error);
+}
+
+std::string FlowSeed(const std::string& username) {
+  if (g_flow_demo == nullptr) throw Error("test", "the demo is not prepared");
+  Subject person;
+  person.present = true;
+  person.sub = username;
+  person.preferred_username = username;
+  person.acr = "urn:example:loa";
+  person.claims_json = std::string("{\"username\":\"") + username + "\"}";
+  Grant grant;
+  grant.subject = person;
+  grant.access_token = "user-token";
+  unsigned char buf[12];
+  RAND_bytes(buf, sizeof buf);
+  std::string local = b64url_encode(buf, sizeof buf);
+  {
+    std::lock_guard<std::mutex> lock(g_flow_demo->session_mu);
+    g_flow_demo->sessions[local] = Session{person, grant};
+  }
+  Json payload = Json::object();
+  payload.set("id", Json::str(local));
+  return "gsid=" + g_flow_demo->seal(payload.dump());
+}
+
+iya_demo_flow::Answer FlowCall(const std::string& method, const std::string& target, const std::string& cookie) {
+  if (g_flow_demo == nullptr) throw Error("test", "the demo is not prepared");
+  int sv[2] = {-1, -1};
+  if (::socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0) throw Error("test", "socketpair");
+  std::string raw;
+  std::mutex raw_mu;
+  std::thread reader([&] {
+    char buf[4096];
+    std::string got;
+    while (true) {
+      ssize_t n = ::recv(sv[1], buf, sizeof buf, 0);
+      if (n <= 0) break;
+      got.append(buf, buf + n);
+    }
+    std::lock_guard<std::mutex> lock(raw_mu);
+    raw = std::move(got);
+  });
+  Request req;
+  req.method = method;
+  auto q = target.find('?');
+  req.path = q == std::string::npos ? target : target.substr(0, q);
+  req.query = q == std::string::npos ? std::string() : target.substr(q + 1);
+  if (!cookie.empty()) req.headers["cookie"] = cookie;
+  std::exception_ptr failed;
+  try {
+    g_flow_demo->handle(sv[0], req);
+  } catch (...) {
+    failed = std::current_exception();
+  }
+  ::shutdown(sv[0], SHUT_WR);
+  reader.join();
+  ::close(sv[0]);
+  ::close(sv[1]);
+  if (failed) std::rethrow_exception(failed);
+  iya_demo_flow::Answer answer;
+  auto head_end = raw.find("\r\n\r\n");
+  std::string head = head_end == std::string::npos ? raw : raw.substr(0, head_end);
+  answer.body = head_end == std::string::npos ? std::string() : raw.substr(head_end + 4);
+  auto line_end = head.find("\r\n");
+  std::string start = line_end == std::string::npos ? head : head.substr(0, line_end);
+  auto sp1 = start.find(' ');
+  auto sp2 = sp1 == std::string::npos ? std::string::npos : start.find(' ', sp1 + 1);
+  if (sp1 != std::string::npos) {
+    std::string code = sp2 == std::string::npos ? start.substr(sp1 + 1) : start.substr(sp1 + 1, sp2 - sp1 - 1);
+    answer.status = std::atoi(code.c_str());
+  }
+  size_t at = line_end == std::string::npos ? head.size() : line_end + 2;
+  while (at < head.size()) {
+    auto nl = head.find("\r\n", at);
+    std::string line = head.substr(at, nl == std::string::npos ? std::string::npos : nl - at);
+    auto colon = line.find(':');
+    if (colon != std::string::npos && lower_copy(trim_copy(line.substr(0, colon))) == "location") {
+      answer.location = trim_copy(line.substr(colon + 1));
+    }
+    if (nl == std::string::npos) break;
+    at = nl + 2;
+  }
+  return answer;
+}
+
+void FlowShutdown() {
+  if (g_flow_demo == nullptr) return;
+  std::unique_ptr<iya::gnap::SignalsReceiver> receiver;
+  {
+    std::lock_guard<std::mutex> lock(g_flow_demo->session_mu);
+    receiver = std::move(g_flow_demo->receiver);
+  }
+  if (receiver) receiver->stop();
+  receiver.reset();
+  g_flow_demo->client.reset();
+  delete g_flow_demo;
+  g_flow_demo = nullptr;
+}
+#endif
+
 void public_url_of(int argc, char** argv, std::string& url, bool& given) {
   const char* env = std::getenv("PUBLIC_URL");
   if (env != nullptr && env[0] != '\0') {
@@ -955,6 +1225,18 @@ void public_url_of(int argc, char** argv, std::string& url, bool& given) {
 
 }  // namespace
 
+#ifdef IYA_GNAP_DEMO_FLOW
+namespace iya_demo_flow {
+void Prepare(const std::string& config_path) { FlowPrepare(config_path); }
+std::string Seed(const std::string& username) { return FlowSeed(username); }
+Answer Call(const std::string& method, const std::string& target, const std::string& cookie) {
+  return FlowCall(method, target, cookie);
+}
+void Shutdown() { FlowShutdown(); }
+}  // namespace iya_demo_flow
+#endif
+
+#ifndef IYA_GNAP_DEMO_NO_MAIN
 int main(int argc, char** argv) {
   Demo demo;
   public_url_of(argc, argv, demo.public_url, demo.public_given);
@@ -1053,3 +1335,4 @@ int main(int argc, char** argv) {
     ::close(conn);
   }
 }
+#endif
