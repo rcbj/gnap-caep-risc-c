@@ -190,11 +190,16 @@ Json pep_status_json(const iya::pep::Pep* pep) {
   out.set("eventStream", Json::str(iya::pep::EventStreamName(status.event_stream)));
   put_u64(out, "eventsReceived", status.events_received);
   put_u64(out, "decisions", status.decisions);
+  put_u64(out, "allowed", status.allowed);
+  put_u64(out, "refused", status.refused);
+  put_u64(out, "unavailable", status.unavailable);
+  put_u64(out, "undischargeable", status.undischargeable);
   out.set("lastError", Json::str(status.last_error));
   out.set("keyThumbprint", Json::str(status.key_thumbprint));
   out.set("pdpUrl", Json::str(status.pdp_url));
   put_u64(out, "protocolVersion", status.protocol_version);
   put_u64(out, "permitCacheEntries", status.permit_cache_entries);
+  put_u64(out, "permitCacheHits", status.permit_cache_hits);
   put_u64(out, "recordsQueued", status.records_queued);
   out.set("catalogueToken", Json::str(status.catalogue_token));
   put_u64(out, "catalogueSubjectProperties", status.catalogue_subject_properties);
@@ -206,11 +211,16 @@ Json pep_status_json(const iya::pep::Pep* pep) {
   put_ms(out, "sinceLastEvent", status.since_last_event);
   put_u64(out, "pullsChanged", status.pulls_changed);
   put_u64(out, "pullFailures", status.pull_failures);
+  put_u64(out, "pulls", status.pulls);
   put_u64(out, "heartbeatFailures", status.heartbeat_failures);
+  put_u64(out, "heartbeats", status.heartbeats);
+  put_u64(out, "registrations", status.registrations);
   put_u64(out, "recordsShipped", status.records_shipped);
   put_u64(out, "recordsDropped", status.records_dropped);
   put_u64(out, "eventsIgnored", status.events_ignored);
   put_ms(out, "uptime", status.uptime);
+  put_u64(out, "meanDecisionMicros", status.mean_decision_micros);
+  put_u64(out, "maxDecisionMicros", status.max_decision_micros);
   return out;
 }
 #endif
