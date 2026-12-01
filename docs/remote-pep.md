@@ -272,6 +272,8 @@ The receiver tells the PEP how its stream is doing: `requested` when the deliver
 
 ## The demo
 
+The signed-in home page has three tabs: **Identity**, **CAEP & RISC events**, and **Policy enforcement**. On the events tab the button is **Request verification event**. The policy tab is four collapsible panes: Decisions (how many, allowed, denied, unavailable, stopped by an obligation, and the mean and slowest time), Cached policy, The PEP, and Control plane. Denied counts refusals. With no PEP configured the tab says there is no policy enforcement point.
+
 With a `pep` section, the demo protects `GET /orders/<id>` (a `read` on resource type `order`, permitted when `acr` is non-empty) and `GET /attribute-protected` (always a `read` on resource type `attribute-protected`, id `attr1`, whatever the method, permitted when directory attribute `attr1` is `abc123`). Any other method on an order is a `write`, which the policy denies. 401 without a sign-in (`Sign in first`), 200 on a permit, and 403 on a deny and on unavailable. The signed-in home page and the account menu show the username in the label order above. The top bar links Demo home, Attribute-protected and Order 42 only while someone is signed in and a PEP is configured.
 
 One command sets it up:

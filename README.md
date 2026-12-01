@@ -140,6 +140,8 @@ Several users at once is the normal case, and the objects are built for it:
 
 ## Demo
 
+The signed-in home page has three tabs: **Identity**, **CAEP & RISC events** (**Request verification event**), and **Policy enforcement** (four panes: Decisions, Cached policy, The PEP, and Control plane). [docs/remote-pep.md](docs/remote-pep.md) describes them.
+
 ```bash
 docker compose up --build
 ```
