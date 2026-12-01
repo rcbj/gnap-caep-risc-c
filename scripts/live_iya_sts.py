@@ -662,7 +662,7 @@ def generate_key(image, demo_dir):
         "openssl pkcs8 -topk8 -nocrypt -in /work/generated/client.ec.pem -out /work/generated/client.key; "
         "rm /work/generated/client.ec.pem; "
         "openssl req -new -x509 -key /work/generated/client.key -out /work/generated/client.crt "
-        "-days 1095 -subj /CN=gnap-caep-risc-demo "
+        "-days 1095 -subj /CN=gnap-caep-risc-c-demo "
         "-addext basicConstraints=critical,CA:FALSE -addext keyUsage=critical,digitalSignature"
     )
     docker("run", "--rm", *as_me(), "-v", f"{demo_dir}:/work", image, "sh", "-c", script)

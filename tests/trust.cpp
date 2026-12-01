@@ -390,7 +390,7 @@ int test_client_presents_its_self_signed_cert() {
   // self-signed certificate by value, which that CA did not issue; the client must present it anyway.
   Chain* c = make_chain("DNS:localhost,IP:127.0.0.1");
   if (c == nullptr) return fail("chain");
-  auto key = iya::gnap::create_self_signed("gnap-caep-risc-demo", {}, {});
+  auto key = iya::gnap::create_self_signed("gnap-caep-risc-c-demo", {}, {});
   auto* s = new TlsServer(c->leaf, c->leaf_key, {c->issuing, c->mid, c->root}, c->pem, true, c->root);
   TlsOpt tls;
   tls.cert = key.certificate_pem;
@@ -432,7 +432,7 @@ int test_configure_writes_the_whole_chain() {
   {
     std::ofstream out(config);
     out << "{\"grantEndpoint\":\"https://127.0.0.1:" << published->port()
-        << "/gnap\",\"application\":\"gnap-caep-risc-demo\",\"tlsCa\":\"generated/idp-ca.pem\"}\n";
+        << "/gnap\",\"application\":\"gnap-caep-risc-c-demo\",\"tlsCa\":\"generated/idp-ca.pem\"}\n";
   }
   std::string want = write_temp(c->pem);
   std::string handshake_url = "https://localhost:" + std::to_string(handshake->port());

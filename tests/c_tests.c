@@ -225,7 +225,7 @@ static char* client_json(const char* proof) {
   char* json = (char*)malloc(cap);
   int wrote = snprintf(json, cap,
                        "{\"grantEndpoint\":\"%s/gnap\",\"idTokenIssuer\":\"%s\","
-                       "\"application\":\"gnap-caep-risc-demo\","
+                       "\"application\":\"gnap-caep-risc-c-demo\","
                        "\"display\":{\"name\":\"GNAP CAEP RISC demo\",\"uri\":\"http://127.0.0.1:3000/\"},"
                        "\"access\":[\"ssf.read\",\"ssf.manage\"],"
                        "\"subIdFormats\":[\"iss_sub\",\"account\",\"opaque\"],"
@@ -533,7 +533,7 @@ static int test_bearer(void) {
   grant = iya_gnap_finish_redirect(audience, query, allowed, 1, &err);
   CHECK(grant == NULL);
   CHECK(contains(err.message, "id_token is for"));
-  harness_set_aud("gnap-caep-risc-demo");
+  harness_set_aud("gnap-caep-risc-c-demo");
   harness_set_iss_sub("other-user");
   harness_set_sub("user-1");
   CHECK(started(client, pending, sizeof(pending), nonce, sizeof(nonce), &err) == 0);
@@ -570,7 +570,7 @@ static int test_app_aud(void) {
   memset(&err, 0, sizeof(err));
   CHECK(harness_auth_start() == 0);
   harness_auth_reset();
-  harness_set_aud("gnap-caep-risc-demo");
+  harness_set_aud("gnap-caep-risc-c-demo");
   harness_set_sub("user-2");
   client = open_client("httpsig", &err);
   CHECK(client != NULL);
