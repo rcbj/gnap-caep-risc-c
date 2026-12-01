@@ -102,7 +102,7 @@ std::string json_escape(const std::string& in) {
 std::string client_json(const std::string& proof, const std::string& finish_uri, const std::string& extra = "") {
   std::string base = harness_auth_base();
   return "{\"grantEndpoint\":\"" + base + "/gnap\",\"idTokenIssuer\":\"" + base +
-         "\",\"application\":\"gnap-caep-risc-demo\","
+         "\",\"application\":\"gnap-caep-risc-c-demo\","
          "\"access\":[\"ssf.read\",\"ssf.manage\"],"
          "\"subIdFormats\":[\"iss_sub\",\"account\",\"opaque\"],\"assertionFormats\":[\"id_token\"],"
          "\"keyProof\":\"" +
