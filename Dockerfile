@@ -1,8 +1,11 @@
-# `docker build --target test .` runs the suite in this image.
+# `docker build --target test .` runs the suite in this image, then the same
+# suite built with ThreadSanitizer (tests/tsan.sh). TSAN=required (CI) fails
+# the build where TSan cannot run; the default skips it out loud.
 # The demo image below does not run it.
 FROM debian:bookworm AS test
+ARG TSAN=auto
 # python3 and openssl run scripts/trust_chain.py in tests/trust.cpp.
-RUN apt-get update && apt-get install -y --no-install-recommends build-essential cmake pkg-config libssl-dev ca-certificates python3 openssl && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends build-essential cmake pkg-config libssl-dev ca-certificates git python3 openssl && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 # Only what the build and the suite read, so a new trust chain in demo/ does not
 # rebuild or retest anything.
@@ -12,19 +15,34 @@ COPY include include
 COPY src src
 COPY tests tests
 COPY scripts scripts
-RUN cmake -S . -B build && cmake --build build && ctest --test-dir build --output-on-failure
+# With the embedded PEP (IYA_GNAP_PEP=ON, the default): every PEP test runs and none skips.
+RUN cmake -S . -B build -DIYA_GNAP_PEP=ON && cmake --build build && ctest --test-dir build --output-on-failure
+# Without it: iya-pep-c is never fetched, the rest of the suite still passes, and a
+# pep section is refused at load (TestAPepSectionIsRefusedWithoutThePep).
+RUN cmake -S . -B build-nopep -DIYA_GNAP_PEP=OFF \
+    && cmake --build build-nopep \
+    && ctest --test-dir build-nopep --output-on-failure \
+    && test ! -e build-nopep/_deps/iya_pep-src \
+    && ! nm -C build-nopep/libiya_gnap.a | grep -q 'iya::pep::' \
+    && grep -q '#define IYA_GNAP_HAS_PEP 0' build-nopep/generated/include/iya/gnap_features.h
 # The installed package, static and shared, consumed through find_package.
 RUN sh tests/package/check.sh iya_gnap iya_gnap IYA_GNAP
+# The suite again, built with ThreadSanitizer, with the embedded PEP.
+RUN cmake -S . -B /tmp/build-tsan -DIYA_GNAP_PEP=ON -DCMAKE_BUILD_TYPE=Debug \
+      "-DCMAKE_C_FLAGS=-fsanitize=thread -g -O1" "-DCMAKE_CXX_FLAGS=-fsanitize=thread -g -O1" \
+      -DCMAKE_EXE_LINKER_FLAGS=-fsanitize=thread -DCMAKE_SHARED_LINKER_FLAGS=-fsanitize=thread \
+    && cmake --build /tmp/build-tsan -j \
+    && TSAN=$TSAN sh tests/tsan.sh /tmp/build-tsan
 
 FROM debian:bookworm AS build
-RUN apt-get update && apt-get install -y --no-install-recommends build-essential cmake pkg-config libssl-dev ca-certificates && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends build-essential cmake pkg-config libssl-dev ca-certificates git && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY CMakeLists.txt VERSION ./
 COPY cmake cmake
 COPY include include
 COPY src src
 COPY tests tests
-RUN cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build --target gnap-demo
+RUN cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DIYA_GNAP_PEP=ON && cmake --build build --target gnap-demo
 
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends python3 ca-certificates && rm -rf /var/lib/apt/lists/*

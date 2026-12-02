@@ -23,12 +23,33 @@ else()
 endif()
 option(IYA_GNAP_BUILD_TESTS "Build the tests" ${IYA_GNAP_TOP_LEVEL})
 option(IYA_GNAP_BUILD_PROGRAMS "Build the demo and the command-line programs" ${IYA_GNAP_TOP_LEVEL})
+# The embedded iya-sts PEP (iya-sts#1206), as the Rust library's optional `pep`
+# feature. OFF builds the library without iya-pep-c: the C++ PEP API is left
+# out, the C decide functions answer "unavailable" (403), and a configuration
+# with a `pep` section is refused at load.
+option(IYA_GNAP_PEP "Build the embedded iya-sts PEP (fetches iya-pep-c at a pinned commit)" ON)
 
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 
 find_package(OpenSSL REQUIRED)
 find_package(Threads REQUIRED)
+
+# The embedded PEP is iya-pep-c at this commit, never a branch. A fetch that
+# fails is left failed.
+if(IYA_GNAP_PEP)
+  include(FetchContent)
+  FetchContent_Declare(iya_pep
+    GIT_REPOSITORY https://github.com/rcbj/iya-pep-c.git
+    GIT_TAG 1d6a8a2875267c1f3df0e2bca970963ca261f9c6)
+  set(IYA_PEP_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+  FetchContent_MakeAvailable(iya_pep)
+  set(IYA_GNAP_HAS_PEP 1)
+else()
+  set(IYA_GNAP_HAS_PEP 0)
+endif()
+# iya/gnap_features.h tells the public headers (and a consumer) which build this is.
+configure_file(cmake/gnap_features.h.in ${CMAKE_CURRENT_BINARY_DIR}/generated/include/iya/gnap_features.h @ONLY)
 
 # Static or shared as BUILD_SHARED_LIBS says (static when it is unset).
 add_library(iya_gnap
@@ -41,18 +62,26 @@ add_library(iya_gnap
   src/subject.cpp
   src/client.cpp
   src/receiver.cpp
+  src/pep.cpp
   src/c_api.cpp)
 add_library(iya::gnap ALIAS iya_gnap)
 target_include_directories(iya_gnap
   PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+         $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/generated/include>
          $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
   PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(iya_gnap PUBLIC OpenSSL::SSL OpenSSL::Crypto Threads::Threads)
+if(IYA_GNAP_PEP)
+  # INSTALL_INTERFACE names the imported target. iya_pep stays in its own export set,
+  # which find_dependency(iya_pep) loads before this package's targets.
+  target_link_libraries(iya_gnap PUBLIC $<BUILD_INTERFACE:iya::pep> $<INSTALL_INTERFACE:iya::pep>)
+endif()
 # The C++ headers need C++17; a consumer gets that from the target.
 target_compile_features(iya_gnap PUBLIC cxx_std_17)
 set_target_properties(iya_gnap PROPERTIES
   EXPORT_NAME gnap
   POSITION_INDEPENDENT_CODE ON
+  INSTALL_RPATH "$ORIGIN"
   VERSION ${PROJECT_VERSION}
   # 0.x: every minor version may break the ABI.
   SOVERSION ${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR})
@@ -66,6 +95,8 @@ install(TARGETS iya_gnap EXPORT iya_gnapTargets
   RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
   INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+install(FILES ${CMAKE_CURRENT_BINARY_DIR}/generated/include/iya/gnap_features.h
+  DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/iya)
 install(EXPORT iya_gnapTargets NAMESPACE iya:: DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/iya_gnap)
 configure_package_config_file(cmake/iya_gnapConfig.cmake.in
   ${CMAKE_CURRENT_BINARY_DIR}/iya_gnapConfig.cmake
@@ -111,7 +142,12 @@ set(IYA_GNAP_CTESTS
   TestUIDStaysUnsetWithoutAnAccountIdentifier
   TestVerifiesASETAndRefusesAnotherKey
   TestReadsSubjectForms
-  TestPollsWithTheGNAPTokenAndAcknowledges)
+  TestPollsWithTheGNAPTokenAndAcknowledges
+  TestCDecideWithoutAPepIsUnavailableAnd403
+  TestCDecideGrantDeniesAnEndedGrantWithoutAsking
+  TestCPepStatusIsEmptyWithoutAPepSection
+  TestCReceiverOptionsDefaultsAndCreate
+  TestCDecisionFreeIsSafeTwice)
 foreach(name ${IYA_GNAP_CTESTS})
   add_test(NAME ${name} COMMAND gnap_c_tests ${name})
 endforeach()
@@ -128,4 +164,53 @@ foreach(name ${IYA_GNAP_TRUST_TESTS})
   set_tests_properties(${name} PROPERTIES WORKING_DIRECTORY ${CMAKE_SOURCE_DIR} TIMEOUT 180)
 endforeach()
 add_test(NAME CppSmoke COMMAND gnap_cpp_smoke)
+# The concurrency suite: threads released together at a barrier, many rounds each.
+add_executable(gnap_concurrency_tests tests/concurrency.cpp tests/harness.cpp)
+target_include_directories(gnap_concurrency_tests PRIVATE tests src include)
+target_link_libraries(gnap_concurrency_tests PRIVATE iya_gnap Threads::Threads)
+set(IYA_GNAP_CONCURRENCY_TESTS
+  concurrency_one_finish_one_grant
+  concurrency_many_users_sign_in
+  concurrency_rotate_single_flight
+  concurrency_track_untrack_same_person
+  concurrency_receiver_shared_state
+  concurrency_session_revoked_ends_only_that_person
+  concurrency_poll_versus_stop)
+foreach(name ${IYA_GNAP_CONCURRENCY_TESTS})
+  add_test(NAME ${name} COMMAND gnap_concurrency_tests ${name})
+  set_tests_properties(${name} PROPERTIES TIMEOUT 180)
+endforeach()
+# The demo, started as its own process against the stubs, with several cookie jars.
+add_test(NAME concurrency_demo_many_browsers COMMAND gnap_concurrency_tests concurrency_demo_many_browsers $<TARGET_FILE:gnap-demo>)
+set_tests_properties(concurrency_demo_many_browsers PROPERTIES TIMEOUT 180)
+if(IYA_GNAP_PEP)
+add_executable(gnap_pep_tests tests/pep.cpp tests/harness.cpp)
+target_include_directories(gnap_pep_tests PRIVATE tests src include)
+target_link_libraries(gnap_pep_tests PRIVATE iya_gnap)
+set(IYA_GNAP_PEP_TESTS
+  TestThePDPURLIsTheGrantEndpointsRealm
+  TestSubjectIDPrefersAccountThenUsernameThenPreferredThenSub
+  TestAddSubjectsDefaultsOnAndOnlyABoolean
+  TestTheAssertionKeyMustNotBeTheClientKey
+  TestDecideGrantDeniesAnEndedGrantWithoutAsking
+  TestLocalModeFailsClosedThenDecidesInProcess
+  TestTheReceiverAsksForThePolicyEventAndNamesTheApplication
+  TestAReusedStreamGetsThePolicyEventAdded
+  TestThePEPsStreamStateFollowsThePolls
+  TestCentralWithoutACacheDoesNotAskForThePolicyEvent
+  TestTheCAPIDecidesWithFullAccessAndCarriesObligationsAndAdvice)
+foreach(name ${IYA_GNAP_PEP_TESTS})
+  add_test(NAME ${name} COMMAND gnap_pep_tests ${name})
+  set_tests_properties(${name} PROPERTIES TIMEOUT 180)
+endforeach()
+add_executable(gnap_demo_flow_tests tests/demo_flow.cpp src/demo_main.cpp)
+target_include_directories(gnap_demo_flow_tests PRIVATE tests src include)
+target_compile_definitions(gnap_demo_flow_tests PRIVATE IYA_GNAP_DEMO_NO_MAIN IYA_GNAP_DEMO_FLOW)
+target_link_libraries(gnap_demo_flow_tests PRIVATE iya_gnap Threads::Threads OpenSSL::Crypto)
+add_test(NAME demo_flow_matches_the_policy COMMAND gnap_demo_flow_tests)
+set_tests_properties(demo_flow_matches_the_policy PROPERTIES TIMEOUT 180)
+else()
+# Without the PEP, a pep section is refused at load, naming the option.
+add_test(NAME TestAPepSectionIsRefusedWithoutThePep COMMAND gnap_c_tests TestAPepSectionIsRefusedWithoutThePep)
+endif()
 endif()

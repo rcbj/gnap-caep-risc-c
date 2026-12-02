@@ -42,6 +42,15 @@ int harness_tx_acked_count(void);
 const char* harness_tx_acked_at(int index);
 const char* harness_tx_err(const char* jti);
 
+void harness_set_strict_manage(int value);
+void harness_set_rotate_delay_ms(int value);
+int harness_finish_location(const char* redirect_url, const char* who, char* out, unsigned long out_len);
+void harness_tx_set_subjects(int value);
+void harness_tx_set_subject_delay_ms(int value);
+int harness_tx_subscribed(const char* key);
+int harness_tx_subject_calls(void);
+int harness_tx_other_authorizations(const char* expected);
+
 int harness_sign_rs256(const char* header_json, const char* payload_json, int other_key, char* out, unsigned long out_len);
 const char* harness_rsa_jwk(void);
 

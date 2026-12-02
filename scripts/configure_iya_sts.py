@@ -18,8 +18,12 @@ rebuild the image after running this against a different iya-sts.
 import base64
 import json
 import os
+import re
+import secrets
+import stat
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from urllib.parse import quote, urlsplit, urlunsplit
 
@@ -35,6 +39,56 @@ SSF_ROLES = (
     {"scope": "ssf.manage", "role": "SSF_MANAGE", "group": "ssf-manage"},
 )
 MULTIPLE_ACCOUNTS = {"key": "authn.multipleAccounts", "value": True}
+PEP_MODES = ("central", "local")
+PEP_NAME = "pep-gnap-demo"
+PEP_KEY = "generated/pep-key.pem"
+PEP_GROUP = "remote-peps"
+PEP_EVENT = "urn:iya:sts:secevent:event-type:pep-policies-changed"
+ACR_ATTRIBUTE = "urn:example:acr"
+TEST_ATTRIBUTE = "attr1"
+TEST_ATTRIBUTE_VALUE = "abc123"
+TEST_ATTRIBUTE_ID = "urn:sts:xacml:attribute:" + TEST_ATTRIBUTE
+ATTRIBUTE_PROTECTED = "attribute-protected"
+OWN_POLICY_IDS = ("urn:example:gnapdemo-orders",)
+
+
+def orders_policy(namespace="gnapdemo", read_effect="permit"):
+    """ALFA for the demo application's own policy.
+
+    read on an order is read_effect (permit also needs a non-empty acr).
+    read on attribute-protected is permitted when directory attr1 is abc123.
+    Anything else is denied.
+    """
+    condition = "            condition integerGreaterThan(stringBagSize(acr), 0)\n" if read_effect == "permit" else ""
+    return (
+        f"namespace {namespace} {{\n"
+        '    attribute act { category = actionCat\n'
+        '        id = "urn:oasis:names:tc:xacml:1.0:action:action-id" type = string }\n'
+        '    attribute rtype { category = resourceCat\n'
+        '        id = "urn:sts:xacml:authzen:resource-type" type = string }\n'
+        f'    attribute acr {{ category = subjectCat id = "{ACR_ATTRIBUTE}" type = string }}\n'
+        f'    attribute {TEST_ATTRIBUTE} {{ category = subjectCat id = "{TEST_ATTRIBUTE_ID}" type = string }}\n'
+        f"    policy {namespace}Orders {{\n"
+        f'        id = "urn:example:{namespace}-orders"\n'
+        "        apply firstApplicable\n"
+        "        rule readOrder {\n"
+        f"            {read_effect}\n"
+        '            target clause act == "read"\n'
+        '            target clause rtype == "order"\n'
+        f"{condition}"
+        "        }\n"
+        "        rule readAttributeProtected {\n"
+        "            permit\n"
+        '            target clause act == "read"\n'
+        f'            target clause rtype == "{ATTRIBUTE_PROTECTED}"\n'
+        f'            target clause {TEST_ATTRIBUTE} == "{TEST_ATTRIBUTE_VALUE}"\n'
+        "        }\n"
+        "        rule otherwise {\n"
+        "            deny\n"
+        "        }\n"
+        "    }\n"
+        "}\n"
+    )
 
 
 def admin_tls():
@@ -57,6 +111,10 @@ def usage():
                   generated/<name>.password beside the configuration (mode 0600), never printed. With that variable
                   set, an existing user's password is replaced.
   --no-test-user  Do not create a test user.
+  --pep [mode]    Also set up the embedded PEP (central or local; local when the mode is left out)
+                  and write a pep section. See docs/remote-pep.md.
+  --pep-name      The PEP's service account (default: pep-gnap-demo). Letters, digits, dot, dash
+                  or underscore, 1 to 64. The certificate CN is this name.
   --dry-run       Print what would be done, and send nothing.
 
 The management API secret is ADMIN_API_CLIENT_SECRET or STS_ADMIN_API_CLIENT_SECRET.
@@ -74,6 +132,8 @@ def parse_args(argv, env=None):
         "dry_run": False,
         "help": False,
         "idp_given": bool(env.get("IYA_STS_URL")),
+        "pep": "",
+        "pep_name": PEP_NAME,
     }
     index = 0
     while index < len(argv):
@@ -102,6 +162,17 @@ def parse_args(argv, env=None):
             out["test_user"] = ""
         elif arg == "--dry-run":
             out["dry_run"] = True
+        elif arg == "--pep":
+            if index + 1 < len(argv) and not argv[index + 1].startswith("--"):
+                out["pep"] = value().strip()
+            else:
+                out["pep"] = "local"
+            if out["pep"] not in PEP_MODES:
+                raise RuntimeError(f"--pep is central or local, not {out['pep']}")
+        elif arg == "--pep-name":
+            out["pep_name"] = value().strip()
+            if not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", out["pep_name"]):
+                raise RuntimeError("--pep-name is letters, digits, dot, dash or underscore")
         else:
             raise RuntimeError(f"Unknown argument {arg}\n{usage()}")
         index += 1
@@ -193,6 +264,9 @@ def application_fields(files, key_json, include_key):
     fields["gnapFinishUri"] = [files["finishUri"]]
     fields["gnapInteractionStartModes"] = files["interactionStart"]
     fields["gnapBearerTokens"] = "FALSE"
+    # The Shared Signals stream is polled with the application's own client-only grant, never a
+    # person's: iya-sts issues one without interaction only to an application marked this way.
+    fields["gnapSkipInteraction"] = "TRUE"
     if files.get("displayUri"):
         fields["gnapDisplayUri"] = files["displayUri"]
     fields["oauthAllowedScope"] = files["scopes"]
@@ -355,8 +429,8 @@ def _errors(body):
     return [str(item) for item in raw]
 
 
-def mint_admin_token(base, secret):
-    form = f"grant_type=client_credentials&scope={quote('admin:read admin:write')}&resource={quote(base + '/admin-api', safe='')}"
+def mint_admin_token(base, secret, scope="admin:read admin:write"):
+    form = f"grant_type=client_credentials&scope={quote(scope)}&resource={quote(base + '/admin-api', safe='')}"
     basic = base64.b64encode(f"sts-api-client:{secret}".encode()).decode()
     reply = _json(f"{base}/oauth2/token", "POST", {
         "content-type": "application/x-www-form-urlencoded",
@@ -443,6 +517,269 @@ def key_json_of(config_path):
     return _public_key_fallback(config_path)
 
 
+def pep_plan(files, base, name, mode):
+    """What --pep does, for --dry-run. No key and no request leaves here."""
+    app = files["application"]
+    return [
+        f"GET  {base}/admin-api/users?user={name}  # create the service account unless it exists",
+        f"POST {base}/admin-api/users/create  # {name}: a service account, owned by admin-write, no credential",
+        f"POST {base}/admin-api/groups/add-member  # {name} in {PEP_GROUP}",
+        f"# make a P-256 key in {PEP_KEY} beside the configuration (0600) unless one is there",
+        f"POST {base}/admin-api/xacml/issue-pep-credential  # its certificate request, bound to {app} (a new key or account)",
+        f"POST {base}/admin-api/xacml/set-pep-application  # or, with both kept, the binding to {app} again",
+        f"POST {base}/admin-api/xacml/authzen/set-attribute  # subject.acr -> {ACR_ATTRIBUTE}",
+        f"POST {base}/admin-api/applications/fga-create-policy  # {app}'s own policy, unless it has one",
+        f"POST {base}/admin-api/xacml/import-alfa  # the demo policy into it (when {app} enforces none yet, or this script's own)",
+        f"POST {base}/admin-api/applications/fga-enable  # {app} enforces its own policy; the realm root is untouched",
+        f"POST {base}/admin-api/applications/add  # {PEP_EVENT} in ssfAllowedEvents, only if {app} restricts them",
+        f'# write "pep": {{"name": "{name}", "mode": "{mode}", "assertionKey": "{PEP_KEY}"}} into the configuration',
+    ]
+
+
+def set_test_attribute(api, user):
+    """The realm's custom attribute attr1, and the test user's value of it.
+
+    Defining it is a Security Administrator's act. A 403 that names a security
+    administrator is not fatal.
+    """
+    try:
+        defined = api("/policies/define-person-attribute", {
+            "name": TEST_ATTRIBUTE, "label": "Attribute 1", "syntax": "string", "multiValued": False,
+            "description": "The demo's attribute-protected resource is permitted when this is abc123.",
+        }, security=True)
+    except RuntimeError as err:
+        if "403" not in str(err) or "security administrator" not in str(err).lower():
+            raise
+        defined = {"status": 403, "body": {"errors": ["Only a Security Administrator may make this change"]}}
+    words = " ".join(_errors(defined["body"])).lower()
+    not_allowed = defined["status"] == 403 and "security administrator" in words
+    if not not_allowed and not (defined["status"] == 200 and defined["body"].get("ok") is not False):
+        if "already" not in words and "exists" not in words:
+            raise RuntimeError(
+                f"defining the custom attribute {TEST_ATTRIBUTE}: refused ({defined['status']}): "
+                f"{json.dumps(defined['body'])[:400]}"
+            )
+    try:
+        answered = api("/users/set-attribute", {"user": user, "attribute": TEST_ATTRIBUTE, "value": TEST_ATTRIBUTE_VALUE})
+    except RuntimeError as err:
+        answered = {"status": 0, "body": {"errors": [str(err)]}}
+    if answered["status"] == 200 and answered["body"].get("ok") is not False:
+        print(f"{user} has {TEST_ATTRIBUTE}={TEST_ATTRIBUTE_VALUE} (a custom attribute of the realm).")
+        return True
+    if not_allowed:
+        print(f"The custom attribute {TEST_ATTRIBUTE} is not defined, and this credential cannot define it:")
+        print("sts-api-client no longer holds SECURITY_ADMIN here (iya-sts seeds it there; an operator took it")
+        print("out). Put it back on Roles, or sign in to the console as a Security Administrator")
+        print("(the bootstrap administrator is), open Directory > Policies > Attribute policy > Custom")
+        print(f"attributes, and add {TEST_ATTRIBUTE} (label \"Attribute 1\", syntax string, one value). Then run")
+        print(f"this script again to give {user} {TEST_ATTRIBUTE}={TEST_ATTRIBUTE_VALUE}.")
+    else:
+        print(f"{user} does not have {TEST_ATTRIBUTE} yet: {' '.join(_errors(answered['body']))[:300]}")
+    return False
+
+
+def make_pep_key(key_file):
+    """A P-256 key made with openssl, created 0600. It is never printed."""
+    key_file = Path(key_file)
+    key_file.parent.mkdir(parents=True, exist_ok=True)
+    old = os.umask(0o077)
+    try:
+        made = subprocess.run(
+            ["openssl", "genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256", "-out", str(key_file)],
+            check=False, capture_output=True, text=True,
+        )
+    finally:
+        os.umask(old)
+    if made.returncode != 0:
+        raise RuntimeError("openssl could not make the PEP's key (is openssl installed?)")
+    os.chmod(key_file, stat.S_IRUSR | stat.S_IWUSR)
+
+
+def pep_csr(key_file, name):
+    """The key's certificate request. The CN is the PEP's name, never localhost."""
+    with tempfile.TemporaryDirectory() as work:
+        csr = Path(work) / "pep.csr"
+        asked = subprocess.run(
+            ["openssl", "req", "-new", "-key", str(key_file), "-subj", f"/CN={name}", "-out", str(csr)],
+            check=False, capture_output=True, text=True,
+        )
+        if asked.returncode != 0:
+            raise RuntimeError("openssl could not make the PEP's certificate request from its key")
+        return csr.read_text(encoding="utf-8")
+
+
+def _ok(answer, what, allow=""):
+    body = answer["body"]
+    if answer["status"] == 200 and body.get("ok") is not False:
+        return True
+    words = " ".join(_errors(body)) + " " + str(body.get("why") or "")
+    if allow and allow in words.lower():
+        return False
+    raise RuntimeError(f"{what}: refused ({answer['status']}): {json.dumps(body)[:400]}")
+
+
+def write_pep_section(config_path, name, mode):
+    """The configuration's pep section. Any other member already there is kept."""
+    path = Path(config_path)
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    section = raw.get("pep") if isinstance(raw.get("pep"), dict) else {}
+    section.update({"name": name, "mode": mode, "assertionKey": PEP_KEY})
+    raw["pep"] = section
+    path.write_text(json.dumps(raw, indent=2) + "\n", encoding="utf-8")
+
+
+def _fga_of(api, app):
+    page = api(f"/applications?application={quote(app, safe='')}", None, "GET")["body"].get("page") or {}
+    return page, page.get("fga") or {}
+
+
+def setup_pep(api, files, config_path, name, mode):
+    """docs/remote-pep.md steps 2 to 6. An account, a key and a foreign policy are kept."""
+    app = files["application"]
+    found = api(f"/users?user={quote(name)}", None, "GET")
+    made_account = found["body"].get("known") is not True
+    if made_account:
+        _ok(api("/users/create", {
+            "username": name, "invent": False, "credential": "none", "serviceAccount": True,
+            "owners": ["admin-write"], "attributes": {"cn": name, "displayName": name},
+        }), f"creating the service account {name}")
+        print(f"Created the PEP's service account {name}.")
+    else:
+        print(f"The PEP's service account {name} already exists.")
+    _ok(api("/groups/add-member", {"group": PEP_GROUP, "member": name}), f"adding {name} to {PEP_GROUP}")
+    key_file = Path(config_path).resolve().parent / PEP_KEY
+    made_key = not key_file.exists()
+    if made_key:
+        make_pep_key(key_file)
+        print(f"Generated the PEP's P-256 key in {key_file} (readable by you only).")
+    if made_key or made_account:
+        _ok(api("/xacml/issue-pep-credential", {"name": name, "csr": pep_csr(key_file, name), "application": app}),
+            "certifying the PEP's key")
+        print(f"Certified the PEP's {'new' if made_key else 'existing'} key and bound {name} to {app}.")
+    else:
+        _ok(api("/xacml/set-pep-application", {"name": name, "application": app}), f"binding {name} to {app}")
+        print(f"Kept the PEP's key; {name} is bound to {app}.")
+    _ok(api("/xacml/authzen/set-attribute", {"object": "subject", "property": "acr", "attributeId": ACR_ATTRIBUTE}),
+        "the catalogue row subject.acr")
+    page, fga = _fga_of(api, app)
+    current_id = (fga.get("policy") or {}).get("policyId") or ""
+    if fga.get("enforced") is True and current_id not in OWN_POLICY_IDS:
+        print(f"{app} already enforces a policy of its own ({current_id or 'unnamed'}); it is left as it is.")
+    elif fga.get("enforced") is True:
+        policy = (fga.get("policy") or {}).get("name") or fga.get("reference")
+        _ok(api("/xacml/import-alfa", {"name": policy, "alfa": orders_policy()}), f"writing {policy}")
+        print(f"{app} enforces this script's policy {policy}; it now holds the current version.")
+    else:
+        _ok(api("/applications/fga-create-policy", {"application": app}), f"{app}'s own policy", allow="already")
+        page, fga = _fga_of(api, app)
+        policy = (fga.get("policy") or {}).get("name") or fga.get("reference")
+        if not policy:
+            raise RuntimeError(f"{app}'s page names no policy of its own: {json.dumps(fga)[:300]}")
+        _ok(api("/xacml/import-alfa", {"name": policy, "alfa": orders_policy()}), f"writing {policy}")
+        _ok(api("/applications/fga-enable", {"application": app}), f"enforcing {app}'s own policy")
+        print(
+            f"{app} now enforces its own policy {policy}: read on an order needs an acr; "
+            f"read on {ATTRIBUTE_PROTECTED} needs {TEST_ATTRIBUTE}={TEST_ATTRIBUTE_VALUE}; anything else is denied."
+        )
+    allowed = (page.get("attributes") or {}).get("ssfAllowedEvents") or []
+    if isinstance(allowed, str):
+        allowed = [allowed]
+    if allowed and PEP_EVENT not in allowed:
+        _ok(api("/applications/add", {"application": app, "attribute": "ssfAllowedEvents", "value": PEP_EVENT}),
+            "letting pep-policies-changed through ssfAllowedEvents", allow="already")
+        print(f"Added {PEP_EVENT} to {app}'s ssfAllowedEvents.")
+    write_pep_section(config_path, name, mode)
+    print(f"Wrote a {mode} pep section into {config_path}.")
+
+
+def mtls_trust_is_pki(api):
+    """Whether this realm checks a GNAP client's TLS certificate by PKI.
+
+    gnap.mtlsTrust pki, or auto when GET /mode says product. Development's auto
+    is pinned, so a memory-mode iya-sts does not issue a certificate.
+    """
+    gnap = api("/gnap", None, "GET")["body"]
+    value = "auto"
+    for group in (gnap.get("settings") or {}).get("groups") or []:
+        for setting in group.get("settings") or []:
+            if setting.get("key") == "gnap.mtlsTrust":
+                value = str(setting.get("value") or "auto")
+    if value == "pki":
+        return True
+    if value != "auto":
+        return False
+    return str(api("/mode", None, "GET")["body"].get("mode") or "") == "product"
+
+
+def _self_signed(cert_path):
+    """Whether the first certificate in the file names itself as its issuer."""
+    out = subprocess.run(
+        ["openssl", "x509", "-in", str(cert_path), "-noout", "-subject", "-issuer", "-nameopt", "RFC2253"],
+        capture_output=True, text=True, check=False,
+    )
+    lines = {}
+    for line in out.stdout.splitlines():
+        if "=" in line:
+            key, value = line.split("=", 1)
+            lines[key] = value
+    return out.returncode == 0 and lines.get("subject", "").strip() == lines.get("issuer", "").strip()
+
+
+def issue_client_certificate(api, files, config_path):
+    """Under PKI trust, have the realm issue the GNAP client's TLS certificate.
+
+    Decrypts the one-time key with openssl into privateKey (0600), writes the
+    certificate and chain, and registers that key as gnapKey. A certificate the
+    realm already issued is kept. The password is not printed.
+    """
+    config_dir = Path(config_path).resolve().parent
+
+    def path_of(value):
+        value = str(value or "")
+        value = value[5:] if value.startswith("file:") else value
+        return str((config_dir / value).resolve())
+
+    raw = json.loads(Path(config_path).read_text(encoding="utf-8"))
+    key_path, cert_path = path_of(raw.get("privateKey")), path_of(raw.get("certificate"))
+    if os.path.exists(cert_path) and not _self_signed(cert_path):
+        print("The GNAP client certificate is one the realm issued; kept.")
+        return False
+    password = secrets.token_urlsafe(24)
+    answered = api("/applications/issue-tls-client-certificate", {
+        "application": files["application"], "password": password, "keyAlg": "ec-p256", "label": "gnap demo client",
+    })
+    body = answered["body"]
+    if not body.get("ok"):
+        safe = {key: value for key, value in body.items() if key != "files"}
+        raise RuntimeError(f"issuing {files['application']} a TLS client certificate was refused: {json.dumps(safe)[:400]}")
+    encrypted = ((body.get("files") or {}).get("key") or {}).get("text") or ""
+    issued = body.get("certificate") or body.get("issued") or {}
+    leaf = issued.get("certificatePem") or ""
+    chain = issued.get("chainPem") or []
+    if not encrypted or not leaf:
+        raise RuntimeError("the issued certificate's answer carried no key or certificate")
+    Path(key_path).parent.mkdir(parents=True, exist_ok=True)
+    env = dict(os.environ, GNAP_CLIENT_KEY_PASSWORD=password)
+    descriptor = os.open(key_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    os.close(descriptor)
+    done = subprocess.run(
+        ["openssl", "pkey", "-passin", "env:GNAP_CLIENT_KEY_PASSWORD", "-out", key_path],
+        input=encrypted, capture_output=True, text=True, env=env, check=False,
+    )
+    if done.returncode != 0:
+        detail = (done.stderr or "").strip().splitlines()
+        raise RuntimeError("the issued key could not be opened" + (": " + detail[-1][:200] if detail else ""))
+    os.chmod(key_path, 0o600)
+    pems = [leaf] + [pem for pem in (chain if isinstance(chain, list) else [chain]) if pem and pem.strip() != leaf.strip()]
+    Path(cert_path).write_text("".join(pem if pem.endswith("\n") else pem + "\n" for pem in pems), encoding="utf-8")
+    set_key = api("/applications/set", {"application": files["application"], "attribute": "gnapKey", "value": key_json_of(config_path)})
+    if not set_key["body"].get("ok"):
+        raise RuntimeError(f"registering the issued key as gnapKey was refused: {json.dumps(set_key['body'])[:300]}")
+    print(f"Issued {files['application']} a TLS client certificate from the realm's CA (this realm checks GNAP mTLS by PKI);")
+    print(f"  wrote {key_path} (0600) and {cert_path}, and registered the key as gnapKey.")
+    return True
+
+
 def container_port(cwd=None):
     """PORT from the running gnap-demo container, when compose has one. Docker being absent is not an error."""
     cwd = str(cwd or REPO)
@@ -497,6 +834,9 @@ def main(argv=None):
         print(f"# key proof {files['keyProof']}; management calls set rejectUnauthorized false")
         for call in plan_for(files, base, args["test_user"], key_json):
             print(f"{call['method']} {call['path']}  # {call['when']}: {call['why']}\n{json.dumps(call.get('body') or {}, indent=2)}")
+        if args["pep"]:
+            for line in pep_plan(files, base, args["pep_name"], args["pep"]):
+                print(line)
         return 0
     if files.get("tlsCa"):
         chain = save_trust_chain(origin, files["tlsCa"])
@@ -510,9 +850,15 @@ def main(argv=None):
     if not secret:
         raise RuntimeError("neither ADMIN_API_CLIENT_SECRET nor STS_ADMIN_API_CLIENT_SECRET is set, so no /admin-api token can be minted.")
     token = mint_admin_token(base, secret)
+    security_token = []
 
-    def api(path, body=None, method="POST"):
-        headers = {"accept": "application/json", "authorization": f"Bearer {token}"}
+    def api(path, body=None, method="POST", security=False):
+        used = token
+        if security:
+            if not security_token:
+                security_token.append(mint_admin_token(base, secret, "admin:read admin:security"))
+            used = security_token[0]
+        headers = {"accept": "application/json", "authorization": f"Bearer {used}"}
         payload = None
         if body is not None:
             headers["content-type"] = "application/json"
@@ -537,6 +883,8 @@ def main(argv=None):
                 raise RuntimeError(f"{call['why']}: refused: {json.dumps(added['body'])[:400]}")
     else:
         raise RuntimeError(f"iya-sts refused to create {files['application']}: {json.dumps(created['body'])[:500]}")
+    if files["keyProof"] == "mtls" and mtls_trust_is_pki(api):
+        issue_client_certificate(api, files, args["config"])
     for call in plan:
         if call["when"] != "always":
             continue
@@ -601,6 +949,11 @@ def main(argv=None):
                 raise RuntimeError(f"adding {args['test_user']} to a group was refused: {json.dumps(added['body'])[:300]}")
             group = call["body"].get("group")
             print(f"{args['test_user']} {'was already' if added['body'].get('changed') is False else 'is now'} in {group}.")
+        # As the Rust script: the test user gets attr1 on every run, not only with --pep,
+        # so a later --pep run (or an operator's own PEP) finds it already there.
+        set_test_attribute(api, args["test_user"])
+    if args["pep"]:
+        setup_pep(api, files, args["config"], args["pep_name"], args["pep"])
     print(f"application: {files['application']}")
     print(f"grant:       {files['grantEndpoint']}")
     print(f"finish:      {files['finishUri']}")
