@@ -77,7 +77,7 @@ PROFILE = {
     "configure": ["python3", "scripts/configure_iya_sts.py"],
     "config_file": "demo/gnap.json",
     "password_env": "GNAP_DEMO_USER_PASSWORD",
-    "test_user": "gnap-demo-user",
+    "test_user": "gnap-caep-risc-c-demo-user",
 }
 
 

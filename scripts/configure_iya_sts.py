@@ -40,7 +40,7 @@ SSF_ROLES = (
 )
 MULTIPLE_ACCOUNTS = {"key": "authn.multipleAccounts", "value": True}
 PEP_MODES = ("central", "local")
-PEP_NAME = "pep-gnap-demo"
+PEP_NAME = "pep-gnap-caep-risc-c-demo"
 PEP_KEY = "generated/pep-key.pem"
 PEP_GROUP = "remote-peps"
 PEP_EVENT = "urn:iya:sts:secevent:event-type:pep-policies-changed"
@@ -106,14 +106,14 @@ def usage():
                   keep their paths (default: unset; $PUBLIC_URL). Without it, a loopback finish
                   URI follows the running demo's PORT, then $PORT. A non-loopback finish URI is
                   left as written.
-  --test-user     The test user to create (default: gnap-demo-user). Its password is
+  --test-user     The test user to create (default: gnap-caep-risc-c-demo-user). Its password is
                   $GNAP_DEMO_USER_PASSWORD, or one is generated and written to
                   generated/<name>.password beside the configuration (mode 0600), never printed. With that variable
                   set, an existing user's password is replaced.
   --no-test-user  Do not create a test user.
   --pep [mode]    Also set up the embedded PEP (central or local; local when the mode is left out)
                   and write a pep section. See docs/remote-pep.md.
-  --pep-name      The PEP's service account (default: pep-gnap-demo). Letters, digits, dot, dash
+  --pep-name      The PEP's service account (default: pep-gnap-caep-risc-c-demo). Letters, digits, dot, dash
                   or underscore, 1 to 64. The certificate CN is this name.
   --dry-run       Print what would be done, and send nothing.
 
@@ -128,7 +128,7 @@ def parse_args(argv, env=None):
         "idp": (env.get("IYA_STS_URL") or "").rstrip("/"),
         "public_url": (env.get("PUBLIC_URL") or "http://localhost:3000").rstrip("/"),
         "public_url_given": bool(env.get("PUBLIC_URL")),
-        "test_user": "gnap-demo-user",
+        "test_user": "gnap-caep-risc-c-demo-user",
         "dry_run": False,
         "help": False,
         "idp_given": bool(env.get("IYA_STS_URL")),
