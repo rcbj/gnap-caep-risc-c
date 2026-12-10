@@ -54,7 +54,7 @@ namespace {
 
 const char* kVerify = "https://schemas.openid.net/secevent/ssf/event-type/verification";
 const char* kAud = "gnap-caep-demo";
-const char* kAllowed = "gnap-demo-user";
+const char* kAllowed = "gnap-caep-risc-c-demo-user";
 
 using iya::gnap::Json;
 
@@ -612,7 +612,7 @@ void Run() {
   } guard;
   iya_demo_flow::Prepare(config);
   std::string allowed = iya_demo_flow::Seed(kAllowed);
-  std::string denied = iya_demo_flow::Seed("gnap-demo-denied");
+  std::string denied = iya_demo_flow::Seed("gnap-caep-risc-c-demo-denied");
 
   auto signed_out_attr = iya_demo_flow::Call("GET", "/attribute-protected", "");
   auto signed_out_order = iya_demo_flow::Call("GET", "/orders/42", "");
