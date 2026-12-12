@@ -419,16 +419,6 @@ std::string join(const std::vector<std::string>& list) {
   return out;
 }
 
-const char* const kXmlRsaSha256 = "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256";
-const char* const kXmlRsaSha384 = "http://www.w3.org/2001/04/xmldsig-more#rsa-sha384";
-const char* const kXmlRsaSha512 = "http://www.w3.org/2001/04/xmldsig-more#rsa-sha512";
-const char* const kXmlEcdsaSha256 = "http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha256";
-const char* const kXmlEcdsaSha384 = "http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha384";
-const char* const kXmlMlDsa44 = "http://www.w3.org/2026/08/xmldsig-more#ml-dsa-44";
-const char* const kXmlMlDsa65 = "http://www.w3.org/2026/08/xmldsig-more#ml-dsa-65";
-const char* const kXmlMlDsa87 = "http://www.w3.org/2026/08/xmldsig-more#ml-dsa-87";
-const char* const kXmlSlhDsaSha2128s = "http://www.w3.org/2026/08/xmldsig-more#slh-dsa-sha2-128s";
-
 }  // namespace
 
 std::string openssl_runtime() { return OpenSSL_version(OPENSSL_VERSION); }
@@ -502,58 +492,6 @@ bool verify_jws(const std::string& alg, const Jwk& key, const std::string& signi
     require_pq(alg);
     if (!b64url(key.pub, pub)) return false;
     return composite_verify(*composite, pub, signing_input, sig, sig_len);
-  }
-  return false;
-}
-
-const std::vector<std::string>& xml_signature_methods() {
-  static const std::vector<std::string> methods = {kXmlRsaSha256, kXmlRsaSha384,  kXmlRsaSha512,
-                                                   kXmlEcdsaSha256, kXmlEcdsaSha384, kXmlMlDsa44,
-                                                   kXmlMlDsa65,   kXmlMlDsa87,    kXmlSlhDsaSha2128s};
-  return methods;
-}
-
-std::string xml_signature_method_list() {
-  std::vector<std::string> short_names;
-  for (const auto& uri : xml_signature_methods()) short_names.push_back(uri.substr(uri.find('#') + 1));
-  return join(short_names);
-}
-
-bool xml_method_supported(const std::string& uri) {
-  for (const auto& method : xml_signature_methods())
-    if (method == uri) return true;
-  return false;
-}
-
-bool verify_xml(EVP_PKEY* key, const std::string& method_uri, const std::string& signed_info,
-                const unsigned char* sig, size_t sig_len) {
-  if (!key || !sig) return false;
-  const auto* data = reinterpret_cast<const unsigned char*>(signed_info.data());
-  size_t len = signed_info.size();
-  const EVP_MD* md = nullptr;
-  if (method_uri == kXmlRsaSha256) md = EVP_sha256();
-  if (method_uri == kXmlRsaSha384) md = EVP_sha384();
-  if (method_uri == kXmlRsaSha512) md = EVP_sha512();
-  if (md) {
-    if (EVP_PKEY_is_a(key, "RSA") != 1 || EVP_PKEY_get_bits(key) < 2048) return false;
-    return digest_verify(key, md, RSA_PKCS1_PADDING, data, len, sig, sig_len);
-  }
-  if (method_uri == kXmlEcdsaSha256) md = EVP_sha256();
-  if (method_uri == kXmlEcdsaSha384) md = EVP_sha384();
-  if (md) {
-    if (EVP_PKEY_is_a(key, "EC") != 1 || EVP_PKEY_get_bits(key) < 256) return false;
-    int field = (EVP_PKEY_get_bits(key) + 7) / 8;
-    return ecdsa_verify(key, md, field, true, data, len, sig, sig_len);
-  }
-  const char* name = nullptr;
-  if (method_uri == kXmlMlDsa44) name = "ML-DSA-44";
-  if (method_uri == kXmlMlDsa65) name = "ML-DSA-65";
-  if (method_uri == kXmlMlDsa87) name = "ML-DSA-87";
-  if (method_uri == kXmlSlhDsaSha2128s) name = "SLH-DSA-SHA2-128s";
-  if (name) {
-    const PqAlg* pq = pq_named(name);
-    if (sig_len != pq->sig_len) return false;
-    return message_verify(key, name, data, len, sig, sig_len, "");
   }
   return false;
 }

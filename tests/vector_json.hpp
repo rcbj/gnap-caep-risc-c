@@ -213,10 +213,12 @@ inline std::vector<Vector> load_all(const std::string& dir) {
   if (!list || list->kind != Value::Array) throw std::runtime_error("index.json lists no vectors");
   std::vector<Vector> out;
   for (const auto& entry : list->items) {
+    // GNAP carries no XML: the index's xml entries have no files here.
+    if (entry.str("kind") != "jws") continue;
     Vector vector;
     vector.file = entry.str("file");
     vector.kind = entry.str("kind");
-    vector.alg = vector.kind == "xml" ? entry.str("method") : entry.str("alg");
+    vector.alg = entry.str("alg");
     vector.variant = entry.str("variant");
     vector.expect = entry.str("expect");
     vector.kase = entry.str("case");
