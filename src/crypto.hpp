@@ -35,8 +35,6 @@ std::shared_ptr<ClientKey> load_client_key(const std::string& private_pem, const
                                            const std::string& proof);
 Json public_key_object(const ClientKey& key);
 std::vector<unsigned char> sign_message(const ClientKey& key, const std::string& data);
-bool verify_message(EVP_PKEY* pub, const std::string& alg, const std::string& data, const unsigned char* sig,
-                    size_t sig_len);
 std::map<std::string, std::string> sign_http(const ClientKey& key, const std::string& method, const std::string& url,
                                              const std::map<std::string, std::string>& headers, const std::string* body);
 std::string make_detached_jws(const ClientKey& key, const std::string& method, const std::string& url,
