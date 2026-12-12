@@ -8,11 +8,40 @@ The protocol is implemented once, in C++. `iya::gnap::Client` and `iya::gnap::Si
 
 ## Signature algorithms
 
-Every signature an iya-sts identity provider can put on what this library receives is verified, by `src/sigalg.cpp` on OpenSSL. JWS (Security Event Tokens on the signal stream and the ID token a grant returns): `RS256` `RS384` `RS512` `PS256` `PS384` `PS512` `ES256` `ES384` `ES512` `ES256K` `EdDSA` (Ed25519 or Ed448: the key's `crv` decides, and it must be the curve the signature was made on) `Ed25519` `ML-DSA-44` `ML-DSA-65` `ML-DSA-87` `SLH-DSA-SHA2-128s` `SLH-DSA-SHAKE-128s`, and the composite ML-DSA algorithms `ML-DSA-44-ES256` `ML-DSA-65-ES256` `ML-DSA-65-ES384` `ML-DSA-87-ES384` `ML-DSA-44-Ed25519` `ML-DSA-65-Ed25519` `ML-DSA-87-Ed448` (draft-ietf-jose-pq-composite-sigs; the -07 and -03 encodings of the ECDSA half are both accepted, and both halves must verify). ML-DSA and SLH-DSA keys are `AKP` JWKs (RFC 9964) whose `alg` must name the token's algorithm. RSA keys under 2048 bits are refused. The verifier picks the key by `kid`, `kty`, curve and `alg`; a token's `alg` outside this list is refused with the list in the message.
+`src/sigalg.cpp` verifies every signature iya-sts can put on what this library receives: the Security Event Tokens of the Shared Signals stream (`SignalsReceiver`) and the `id_token` assertion in a GNAP subject. Both go through the one JWS check in `src/crypto.cpp` that `verify_compact_jws` (C: `iya_gnap_verify_jws`) also runs, which accepts exactly the algorithms `sigalg::jws_algorithms()` lists:
 
-**OpenSSL 3.5 or later is required** (ML-DSA, SLH-DSA and the FIPS 204 context string). CMake asks for it (`find_package(OpenSSL 3.5)`), the Conan recipe requires `openssl/[>=3.5 <4]`, the code does not compile against older headers, and a process that loads an older `libcrypto` at run time refuses a post-quantum signature with "needs OpenSSL 3.5 or later; this process runs …" instead of a verdict. The Docker images are Debian trixie (OpenSSL 3.5).
+| Algorithm | Kind | Verified on | Notes |
+|---|---|---|---|
+| `RS256` | RSA PKCS#1 v1.5, SHA-256 | SETs, ID token assertion | RSA key of 2048 bits or more |
+| `RS384` | RSA PKCS#1 v1.5, SHA-384 | SETs, ID token assertion | RSA key of 2048 bits or more |
+| `RS512` | RSA PKCS#1 v1.5, SHA-512 | SETs, ID token assertion | RSA key of 2048 bits or more |
+| `PS256` | RSA-PSS, SHA-256 | SETs, ID token assertion | RSA key of 2048 bits or more; salt = hash length |
+| `PS384` | RSA-PSS, SHA-384 | SETs, ID token assertion | RSA key of 2048 bits or more; salt = hash length |
+| `PS512` | RSA-PSS, SHA-512 | SETs, ID token assertion | RSA key of 2048 bits or more; salt = hash length |
+| `ES256` | ECDSA P-256, SHA-256 | SETs, ID token assertion | `EC` key, `crv` `P-256`; signature `r \|\| s` |
+| `ES384` | ECDSA P-384, SHA-384 | SETs, ID token assertion | `EC` key, `crv` `P-384`; signature `r \|\| s` |
+| `ES512` | ECDSA P-521, SHA-512 | SETs, ID token assertion | `EC` key, `crv` `P-521`; signature `r \|\| s` |
+| `ES256K` | ECDSA secp256k1, SHA-256 (RFC 8812) | SETs, ID token assertion | `EC` key, `crv` `secp256k1`; signature `r \|\| s` |
+| `EdDSA` | EdDSA (RFC 8037), Ed25519 and Ed448 | SETs, ID token assertion | `OKP` key; the key's `crv` decides, `Ed25519` or `Ed448` |
+| `Ed25519` | EdDSA Ed25519 (RFC 9864) | SETs, ID token assertion | `OKP` key with `crv` `Ed25519` only |
+| `ML-DSA-44` | ML-DSA (FIPS 204), pure, empty context | SETs, ID token assertion | `AKP` key (RFC 9964) whose `alg` is `ML-DSA-44`; registered in RFC 9964 |
+| `ML-DSA-65` | ML-DSA (FIPS 204), pure, empty context | SETs, ID token assertion | `AKP` key whose `alg` is `ML-DSA-65`; registered in RFC 9964 |
+| `ML-DSA-87` | ML-DSA (FIPS 204), pure, empty context | SETs, ID token assertion | `AKP` key whose `alg` is `ML-DSA-87`; registered in RFC 9964 |
+| `SLH-DSA-SHA2-128s` | SLH-DSA (FIPS 205), pure, empty context | SETs, ID token assertion | `AKP` key whose `alg` is `SLH-DSA-SHA2-128s`; JOSE post-quantum draft name |
+| `SLH-DSA-SHAKE-128s` | SLH-DSA (FIPS 205), pure, empty context | SETs, ID token assertion | `AKP` key whose `alg` is `SLH-DSA-SHAKE-128s`; JOSE post-quantum draft name |
+| `ML-DSA-44-ES256` | Composite ML-DSA-44 + ECDSA P-256 | SETs, ID token assertion | `AKP` key; draft-ietf-jose-pq-composite-sigs -03 and -07 name |
+| `ML-DSA-65-ES256` | Composite ML-DSA-65 + ECDSA P-256 | SETs, ID token assertion | `AKP` key; -03 and -07 name |
+| `ML-DSA-65-ES384` | Composite ML-DSA-65 + ECDSA P-384 | SETs, ID token assertion | `AKP` key; -07 name |
+| `ML-DSA-87-ES384` | Composite ML-DSA-87 + ECDSA P-384 | SETs, ID token assertion | `AKP` key; -03 and -07 name |
+| `ML-DSA-44-Ed25519` | Composite ML-DSA-44 + Ed25519 | SETs, ID token assertion | `AKP` key; -03 and -07 name |
+| `ML-DSA-65-Ed25519` | Composite ML-DSA-65 + Ed25519 | SETs, ID token assertion | `AKP` key; -03 name (dropped in -07) |
+| `ML-DSA-87-Ed448` | Composite ML-DSA-87 + Ed448 | SETs, ID token assertion | `AKP` key; -03 name (dropped in -07) |
 
-`tests/sig_vectors.cpp` runs the interop vectors in `tests/vectors` (made by iya-sts's signer) through `verify_compact_jws`, the check the receiver runs: every valid one verifies, every altered one is refused with the `signature` error, and every algorithm on the list must have a vector that verifies.
+- **Composites** (draft-ietf-jose-pq-composite-sigs): both halves must verify, over `M' = Prefix || Label || 0x00 || PH(M)`; the ML-DSA half takes the Label as its FIPS 204 context. The ECDSA composites read both drafts' encodings: -07's `0x04 || x || y` key and DER signature, and -03's `x || y` key and `r || s` signature. `ML-DSA-65-Ed25519` and `ML-DSA-87-Ed448` are -03 names. Only `ML-DSA-44`, `ML-DSA-65` and `ML-DSA-87` are registered JOSE names (RFC 9964); the SLH-DSA and composite names are draft names.
+- **Keys:** chosen by the header's `kid`; with no `kid`, every published key that fits is tried. A key must fit the algorithm: its `kty`, an `EC` key's `crv`, an `OKP` key's `crv` (`EdDSA` builds the key on the curve its `crv` names, so an Ed448 key labelled Ed25519 fails), an `AKP` key's `alg`, and a key's own `alg` and `use`, when present, must agree. RSA keys under 2048 bits, or with an even exponent or an exponent of 1, are refused. The SET receiver fetches the JWKS once more when no key fits or none verifies.
+- **Refused:** `none`, `HS256`/`HS384`/`HS512` and every other name not in the table (the error lists the table's names), and a header with `crit`.
+- **Runtime:** OpenSSL 3.5 or later (Apache-2.0) does all of it: ML-DSA, SLH-DSA and the FIPS 204 context string need 3.5. CMake asks for it (`find_package(OpenSSL 3.5 REQUIRED)`), the Conan recipes require `openssl/[>=3.5 <4]`, the code does not compile against older headers (`#error`), and a process that loads an older `libcrypto` at run time refuses a post-quantum signature with "needs OpenSSL 3.5 or later; this process runs …" instead of a verdict. C++17, CMake 3.16 or later; the Docker images are Debian trixie (OpenSSL 3.5).
+- **Interop:** `tests/sig_vectors.cpp` runs every vector in `tests/vectors` (made by iya-sts's own signer) through `verify_compact_jws`, the check the receiver runs: every valid one verifies, every invalid one is refused with the `signature` error, HMAC vectors are refused as SETs, and `TestEveryListedAlgorithmHasAPassingVector` fails if an algorithm on the list has no passing vector.
 
 ## Build and tests
 

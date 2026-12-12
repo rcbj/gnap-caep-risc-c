@@ -52,7 +52,7 @@ Omitted or `true` keeps CAEP and RISC on, and the resolved configuration omits `
 
 ## Signature algorithms
 
-`src/sigalg.cpp` verifies every signature iya-sts makes: JWS on SETs and ID tokens (README, Signature algorithms; the wire formats are sig-interop-vectors/SPEC.md). It needs OpenSSL 3.5 or later (ML-DSA and SLH-DSA): CMake, Conan and the trixie images ask for it, the code does not compile against older headers, and an older run-time libcrypto makes a post-quantum verification fail with "needs OpenSSL 3.5 or later". The composite ML-DSA half takes the Label as its FIPS 204 context; `EdDSA`'s curve is the key's `crv`. `tests/vectors` is iya-sts's interop data (data only, never iya-sts code); `tests/sig_vectors.cpp` runs it through the public verification path and fails when a listed algorithm has no vector that verifies. Do not list an algorithm without a vector.
+The README's [Signature algorithms](README.md#signature-algorithms) section is the one list of what the library verifies (Security Event Tokens and the GNAP `id_token` assertion, through `src/sigalg.cpp` and the JWS check in `src/crypto.cpp`), with its runtime: OpenSSL 3.5 or later, which CMake, Conan and the trixie images ask for; the code does not compile against older headers. Change it with the code, and do not list an algorithm without a vector. `tests/sig_vectors.cpp` holds it: it runs the iya-sts interop vectors in `tests/vectors` (data only, never iya-sts code; regenerate with `sig-interop-vectors/generate.mjs`; wire formats in sig-interop-vectors/SPEC.md) and `TestEveryListedAlgorithmHasAPassingVector` fails when a listed algorithm has no vector that verifies.
 
 ## License
 
