@@ -12,9 +12,6 @@
 #include <string>
 #include <vector>
 
-#define SIG_VECTORS_XML 0
-#define SIG_VECTORS_ID_TOKEN 0
-
 struct Outcome {
   bool ok = false;
   std::string payload;

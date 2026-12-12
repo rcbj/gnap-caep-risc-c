@@ -11,11 +11,9 @@
 #include <openssl/evp.h>
 
 #include <cstdio>
-#include <cstring>
 #include <functional>
 #include <iostream>
 #include <map>
-#include <set>
 #include <string>
 #include <vector>
 
@@ -138,14 +136,6 @@ std::string ed25519_token(std::string& jwks) {
   return ok ? input + "." + b64url(sig, sig_len) : "";
 }
 
-#if SIG_VECTORS_ID_TOKEN
-Outcome verify_id_token_ed25519() {
-  std::string jwks;
-  std::string token = ed25519_token(jwks);
-  return verify_id_token("Ed25519", token, jwks);
-}
-#endif
-
 void TestTheAlgorithmNamedEd25519Verifies() {
   std::string jwks;
   std::string token = ed25519_token(jwks);
@@ -162,33 +152,6 @@ void TestEveryListedAlgorithmHasAPassingVector() {
   for (const auto& alg : jws_allow_list()) {
     check(passing_jws.count(alg) == 1, "the allow-list names " + alg + ", and no vector of it verifies");
   }
-#if SIG_VECTORS_XML
-  std::set<std::string> passing_xml;
-  for (const auto& vector : all()) {
-    if (vector.kind != "xml" || vector.expect != "valid") continue;
-    if (verify_xml(vector.body.str("assertion_xml").empty() ? vector.body.str("response_xml")
-                                                             : vector.body.str("assertion_xml"),
-                   vector.body.str("certificate_pem"))
-            .ok) {
-      passing_xml.insert(vector.body.str("method_uri"));
-    }
-  }
-  for (const auto& method : xml_allow_list()) {
-    check(passing_xml.count(method) == 1, "the XML allow-list names " + method + ", and no vector of it verifies");
-  }
-#endif
-#if SIG_VECTORS_ID_TOKEN
-  std::set<std::string> passing_id;
-  for (const auto& vector : all()) {
-    if (vector.kind != "jws" || vector.expect != "valid") continue;
-    if (verify_id_token(vector.alg, vector.body.str("token"), vector.body.get("jwks")->raw).ok)
-      passing_id.insert(vector.alg);
-  }
-  if (verify_id_token_ed25519().ok) passing_id.insert("Ed25519");
-  for (const auto& alg : id_token_allow_list()) {
-    check(passing_id.count(alg) == 1, "the ID token allow-list names " + alg + ", and no vector of it verifies");
-  }
-#endif
 }
 
 std::string replace_once(std::string text, const std::string& from, const std::string& to) {
@@ -231,101 +194,6 @@ void TestAnAkpKeyMustNameItsAlgorithm() {
         "an AKP key for another algorithm should be refused");
 }
 
-#if SIG_VECTORS_XML
-std::string xml_of(const vectors::Vector& vector) {
-  std::string xml = vector.body.str("assertion_xml");
-  return xml.empty() ? vector.body.str("response_xml") : xml;
-}
-
-void TestEveryValidXmlVectorVerifies() {
-  int ran = 0;
-  for (const auto& vector : all()) {
-    if (vector.kind != "xml" || vector.expect != "valid") continue;
-    ran++;
-    Outcome got = verify_xml(xml_of(vector), vector.body.str("certificate_pem"));
-    check(got.ok, vector.file + " should verify: " + got.message);
-  }
-  check(ran > 0, "no valid XML vectors were found");
-}
-
-void TestEveryInvalidXmlVectorIsRefused() {
-  int ran = 0;
-  for (const auto& vector : all()) {
-    if (vector.kind != "xml" || vector.expect != "invalid") continue;
-    ran++;
-    Outcome got = verify_xml(xml_of(vector), vector.body.str("certificate_pem"));
-    check(!got.ok, vector.file + " should be refused");
-    check(got.code == kSignatureCode, vector.file + " refused with " + got.code + " (" + got.message + "), not " +
-                                          kSignatureCode);
-  }
-  check(ran > 0, "no invalid XML vectors were found");
-}
-
-// ECDSA SignatureValue is raw r || s; a DER value is read as well.
-void TestXmlEcdsaAcceptsDerAsWellAsRaw() {
-  const auto* ec = named("xml/ecdsa-sha256.json");
-  check(ec != nullptr, "the ecdsa-sha256 vector is missing");
-  if (!ec) return;
-  std::string xml = xml_of(*ec);
-  auto open = xml.find("<ds:SignatureValue>") + std::strlen("<ds:SignatureValue>");
-  auto close = xml.find("</ds:SignatureValue>");
-  std::string value = xml.substr(open, close - open);
-  // EVP_DecodeBlock writes 3 octets per 4 characters, padding included.
-  std::vector<unsigned char> decoded(3 * (value.size() / 4) + 3);
-  int len = EVP_DecodeBlock(decoded.data(), reinterpret_cast<const unsigned char*>(value.data()),
-                            static_cast<int>(value.size()));
-  const unsigned char* raw = decoded.data();
-  check(len >= 64, "the ECDSA SignatureValue is not 64 octets");
-  if (len < 64) return;
-  // DER: SEQUENCE { INTEGER r, INTEGER s }, minimal integers.
-  auto integer = [](const unsigned char* p) {
-    std::string out;
-    size_t start = 0;
-    while (start + 1 < 32 && p[start] == 0 && (p[start + 1] & 0x80) == 0) start++;
-    if (p[start] & 0x80) out.push_back('\0');
-    out.append(reinterpret_cast<const char*>(p + start), 32 - start);
-    return std::string(1, '\x02') + std::string(1, static_cast<char>(out.size())) + out;
-  };
-  std::string body = integer(raw) + integer(raw + 32);
-  std::string der = std::string(1, '\x30') + std::string(1, static_cast<char>(body.size())) + body;
-  std::vector<unsigned char> encoded(4 * ((der.size() + 2) / 3) + 1);
-  int encoded_len = EVP_EncodeBlock(encoded.data(), reinterpret_cast<const unsigned char*>(der.data()),
-                                    static_cast<int>(der.size()));
-  std::string with_der = xml.substr(0, open) + std::string(reinterpret_cast<char*>(encoded.data()), encoded_len) +
-                         xml.substr(close);
-  Outcome got = verify_xml(with_der, ec->body.str("certificate_pem"));
-  check(got.ok, "a DER ECDSA SignatureValue should verify: " + got.message);
-}
-#endif
-
-#if SIG_VECTORS_ID_TOKEN
-void TestEveryValidVectorVerifiesAsAnIdToken() {
-  int ran = 0;
-  for (const auto& vector : all()) {
-    if (vector.kind != "jws" || vector.expect != "valid") continue;
-    ran++;
-    Outcome got = verify_id_token(vector.alg, vector.body.str("token"), vector.body.get("jwks")->raw);
-    check(got.ok, vector.file + " should verify as an ID token: " + got.message);
-  }
-  check(ran > 0, "no valid JWS vectors were found");
-  Outcome named_ed25519 = verify_id_token_ed25519();
-  check(named_ed25519.ok, "an ID token with alg Ed25519 should verify: " + named_ed25519.message);
-}
-
-void TestEveryInvalidVectorIsRefusedAsAnIdToken() {
-  int ran = 0;
-  for (const auto& vector : all()) {
-    if (vector.kind != "jws" || vector.expect != "invalid") continue;
-    ran++;
-    Outcome got = verify_id_token(vector.alg, vector.body.str("token"), vector.body.get("jwks")->raw);
-    check(!got.ok, vector.file + " should be refused as an ID token");
-    check(got.code == kSignatureCode, vector.file + " refused with " + got.code + " (" + got.message + "), not " +
-                                          kSignatureCode);
-  }
-  check(ran > 0, "no invalid JWS vectors were found");
-}
-#endif
-
 const std::map<std::string, std::function<void()>>& cases() {
   static const std::map<std::string, std::function<void()>> table = {
       {"TestEveryValidJwsVectorVerifies", TestEveryValidJwsVectorVerifies},
@@ -335,15 +203,6 @@ const std::map<std::string, std::function<void()>>& cases() {
       {"TestEveryListedAlgorithmHasAPassingVector", TestEveryListedAlgorithmHasAPassingVector},
       {"TestEdDSACurveComesFromTheKey", TestEdDSACurveComesFromTheKey},
       {"TestAnAkpKeyMustNameItsAlgorithm", TestAnAkpKeyMustNameItsAlgorithm},
-#if SIG_VECTORS_XML
-      {"TestEveryValidXmlVectorVerifies", TestEveryValidXmlVectorVerifies},
-      {"TestEveryInvalidXmlVectorIsRefused", TestEveryInvalidXmlVectorIsRefused},
-      {"TestXmlEcdsaAcceptsDerAsWellAsRaw", TestXmlEcdsaAcceptsDerAsWellAsRaw},
-#endif
-#if SIG_VECTORS_ID_TOKEN
-      {"TestEveryValidVectorVerifiesAsAnIdToken", TestEveryValidVectorVerifiesAsAnIdToken},
-      {"TestEveryInvalidVectorIsRefusedAsAnIdToken", TestEveryInvalidVectorIsRefusedAsAnIdToken},
-#endif
   };
   return table;
 }
