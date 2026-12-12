@@ -37,7 +37,7 @@ That command is the suite. The demo image does not run it. Tests use an in-proce
 - `include/iya/gnap.hpp` the C++ classes
 - `include/iya_gnap.h` the C ABI
 - `src/` the only protocol implementation: JSON, HTTP/1.1, key proofs (mtls, httpsig, jwsd), the grant client, one poll stream, and `src/pep.cpp` (the embedded PEP wiring; the engine is FetchContent `iya-pep-c`, not a copy)
-- `tests/` C cases, one C++ smoke test, and `tests/pep.cpp`, all linked to the `iya_gnap` library
+- `tests/` C cases, one C++ smoke test, and `tests/pep.cpp`, all linked to the `iya_gnap` library; `tests/sig_vectors.cpp` runs `tests/vectors`
 - `src/demo_main.cpp` the HTTP demo; `demo/gnap.json` the sample configuration (no `pep` section until `configure --pep`)
 - `docs/remote-pep.md` how the embedded PEP is configured and decided
 - `scripts/configure_iya_sts.py` registers the app, writes the `tlsCa` chain, and with `--pep` the PEP account, key, catalogue row and policy; `scripts/redirects.py` and `scripts/trust_chain.py` support it; `scripts/live_iya_sts.py` is the live sign-in and does not pass `--pep`
@@ -49,6 +49,10 @@ That command is the suite. The demo image does not run it. Tests use an in-proce
 ## Signals
 
 Omitted or `true` keeps CAEP and RISC on, and the resolved configuration omits `signals`. `false` does not start the receiver, does not require transmitter metadata, drops `ssf.read` and `ssf.manage`, and is kept on the resolved configuration. Anything else returns `signals must be true or false`.
+
+## Signature algorithms
+
+`src/sigalg.cpp` verifies every signature iya-sts makes: JWS on SETs and ID tokens (README, Signature algorithms; the wire formats are sig-interop-vectors/SPEC.md). It needs OpenSSL 3.5 or later (ML-DSA and SLH-DSA): CMake, Conan and the trixie images ask for it, the code does not compile against older headers, and an older run-time libcrypto makes a post-quantum verification fail with "needs OpenSSL 3.5 or later". The composite ML-DSA half takes the Label as its FIPS 204 context; `EdDSA`'s curve is the key's `crv`. `tests/vectors` is iya-sts's interop data (data only, never iya-sts code); `tests/sig_vectors.cpp` runs it through the public verification path and fails when a listed algorithm has no vector that verifies. Do not list an algorithm without a vector.
 
 ## License
 

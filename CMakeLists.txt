@@ -32,7 +32,8 @@ option(IYA_GNAP_PEP "Build the embedded iya-sts PEP (fetches iya-pep-c at a pinn
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 
-find_package(OpenSSL REQUIRED)
+# 3.5: ML-DSA, SLH-DSA and the message signature API (src/sigalg.cpp).
+find_package(OpenSSL 3.5 REQUIRED)
 find_package(Threads REQUIRED)
 
 # The embedded PEP is iya-pep-c at this commit, never a branch. A fetch that
@@ -57,6 +58,7 @@ add_library(iya_gnap
   src/url.cpp
   src/codec.cpp
   src/crypto.cpp
+  src/sigalg.cpp
   src/http.cpp
   src/config.cpp
   src/subject.cpp
@@ -164,6 +166,22 @@ foreach(name ${IYA_GNAP_TRUST_TESTS})
   set_tests_properties(${name} PROPERTIES WORKING_DIRECTORY ${CMAKE_SOURCE_DIR} TIMEOUT 180)
 endforeach()
 add_test(NAME CppSmoke COMMAND gnap_cpp_smoke)
+# The signature interop vectors (tests/vectors, made by iya-sts's signer) through verify_compact_jws.
+add_executable(gnap_sig_vectors tests/sig_vectors.cpp)
+target_include_directories(gnap_sig_vectors PRIVATE tests src include)
+target_compile_definitions(gnap_sig_vectors PRIVATE SIG_VECTORS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/vectors")
+target_link_libraries(gnap_sig_vectors PRIVATE iya_gnap OpenSSL::Crypto)
+set(IYA_GNAP_SIG_VECTOR_TESTS
+  TestEveryValidJwsVectorVerifies
+  TestEveryInvalidJwsVectorIsRefused
+  TestHmacVectorsAreRefusedAsSecurityEventTokens
+  TestTheAlgorithmNamedEd25519Verifies
+  TestEveryListedAlgorithmHasAPassingVector
+  TestEdDSACurveComesFromTheKey
+  TestAnAkpKeyMustNameItsAlgorithm)
+foreach(name ${IYA_GNAP_SIG_VECTOR_TESTS})
+  add_test(NAME ${name} COMMAND gnap_sig_vectors ${name})
+endforeach()
 # The concurrency suite: threads released together at a barrier, many rounds each.
 add_executable(gnap_concurrency_tests tests/concurrency.cpp tests/harness.cpp)
 target_include_directories(gnap_concurrency_tests PRIVATE tests src include)

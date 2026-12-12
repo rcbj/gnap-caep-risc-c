@@ -4,6 +4,7 @@
 #include "crypto.hpp"
 
 #include "codec.hpp"
+#include "sigalg.hpp"
 #include "url.hpp"
 #include "util.hpp"
 
@@ -75,20 +76,6 @@ std::string curve_name_from_bits(int bits) {
   if (bits == 384) return "P-384";
   if (bits == 521) return "P-521";
   throw Error("config", "a key of this type is not a GNAP client key this library loads");
-}
-
-const char* ossl_group(const std::string& crv) {
-  if (crv == "P-256") return "prime256v1";
-  if (crv == "P-384") return "secp384r1";
-  if (crv == "P-521") return "secp521r1";
-  return nullptr;
-}
-
-int coord_size(const std::string& crv) {
-  if (crv == "P-256") return 32;
-  if (crv == "P-384") return 48;
-  if (crv == "P-521") return 66;
-  return 0;
 }
 
 const EVP_MD* md_for(const std::string& alg) {
@@ -260,110 +247,6 @@ std::vector<unsigned char> b64url_strict(const std::string& value, const std::st
   return out;
 }
 
-std::string supported_jws() {
-  return "RS256, RS384, RS512, PS256, PS384, PS512, ES256, ES384, ES512, EdDSA, Ed25519";
-}
-
-std::string kty_for_alg(const std::string& alg) {
-  if (alg == "RS256" || alg == "RS384" || alg == "RS512" || alg == "PS256" || alg == "PS384" || alg == "PS512")
-    return "RSA";
-  if (alg == "ES256" || alg == "ES384" || alg == "ES512") return "EC";
-  if (alg == "EdDSA" || alg == "Ed25519") return "OKP";
-  return "";
-}
-
-PkeyPtr pkey_from_jwk(const Json& jwk) {
-  std::string kty = jstr_key(jwk, "kty");
-  std::string kid = jstr_key(jwk, "kid");
-  try {
-    if (kty == "RSA") {
-      auto nb = b64url_strict(jstr_key(jwk, "n"), "signature");
-      auto eb = b64url_strict(jstr_key(jwk, "e"), "signature");
-      BIGNUM* n = BN_bin2bn(nb.data(), static_cast<int>(nb.size()), nullptr);
-      BIGNUM* e = BN_bin2bn(eb.data(), static_cast<int>(eb.size()), nullptr);
-      if (n == nullptr || e == nullptr || BN_is_negative(n) || BN_is_zero(n)) {
-        BN_free(n);
-        BN_free(e);
-        throw Error("signature", "the key " + kid + " cannot be read: bad RSA numbers");
-      }
-      unsigned long exp = BN_get_word(e);
-      if (exp < 2) {
-        BN_free(n);
-        BN_free(e);
-        throw Error("signature", "the key " + kid + " cannot be read: bad RSA numbers");
-      }
-      OSSL_PARAM_BLD* bld = OSSL_PARAM_BLD_new();
-      OSSL_PARAM_BLD_push_BN(bld, OSSL_PKEY_PARAM_RSA_N, n);
-      OSSL_PARAM_BLD_push_BN(bld, OSSL_PKEY_PARAM_RSA_E, e);
-      OSSL_PARAM* params = OSSL_PARAM_BLD_to_param(bld);
-      EVP_PKEY_CTX* ctx = EVP_PKEY_CTX_new_from_name(nullptr, "RSA", nullptr);
-      EVP_PKEY* key = nullptr;
-      if (ctx == nullptr || EVP_PKEY_fromdata_init(ctx) != 1 ||
-          EVP_PKEY_fromdata(ctx, &key, EVP_PKEY_PUBLIC_KEY, params) != 1) {
-        EVP_PKEY_CTX_free(ctx);
-        OSSL_PARAM_free(params);
-        OSSL_PARAM_BLD_free(bld);
-        BN_free(n);
-        BN_free(e);
-        throw Error("signature", "the key " + kid + " cannot be read: bad RSA numbers");
-      }
-      EVP_PKEY_CTX_free(ctx);
-      OSSL_PARAM_free(params);
-      OSSL_PARAM_BLD_free(bld);
-      BN_free(n);
-      BN_free(e);
-      return PkeyPtr(key);
-    }
-    if (kty == "EC") {
-      std::string crv = jstr_key(jwk, "crv");
-      const char* group = ossl_group(crv);
-      int size = coord_size(crv);
-      if (group == nullptr || size == 0) throw Error("signature", "the key " + kid + " cannot be read: unsupported curve");
-      auto xb = b64url_strict(jstr_key(jwk, "x"), "signature");
-      auto yb = b64url_strict(jstr_key(jwk, "y"), "signature");
-      if (static_cast<int>(xb.size()) > size || static_cast<int>(yb.size()) > size) {
-        throw Error("signature", "the key " + kid + " cannot be read: unsupported curve");
-      }
-      std::vector<unsigned char> point(static_cast<size_t>(1 + size * 2), 0);
-      point[0] = 0x04;
-      std::memcpy(point.data() + 1 + (size - static_cast<int>(xb.size())), xb.data(), xb.size());
-      std::memcpy(point.data() + 1 + size + (size - static_cast<int>(yb.size())), yb.data(), yb.size());
-      OSSL_PARAM_BLD* bld = OSSL_PARAM_BLD_new();
-      OSSL_PARAM_BLD_push_utf8_string(bld, OSSL_PKEY_PARAM_GROUP_NAME, group, 0);
-      OSSL_PARAM_BLD_push_octet_string(bld, OSSL_PKEY_PARAM_PUB_KEY, point.data(), point.size());
-      OSSL_PARAM* params = OSSL_PARAM_BLD_to_param(bld);
-      EVP_PKEY_CTX* ctx = EVP_PKEY_CTX_new_from_name(nullptr, "EC", nullptr);
-      EVP_PKEY* key = nullptr;
-      if (ctx == nullptr || EVP_PKEY_fromdata_init(ctx) != 1 ||
-          EVP_PKEY_fromdata(ctx, &key, EVP_PKEY_PUBLIC_KEY, params) != 1) {
-        EVP_PKEY_CTX_free(ctx);
-        OSSL_PARAM_free(params);
-        OSSL_PARAM_BLD_free(bld);
-        throw Error("signature", "the key " + kid + " cannot be read: unsupported curve");
-      }
-      EVP_PKEY_CTX_free(ctx);
-      OSSL_PARAM_free(params);
-      OSSL_PARAM_BLD_free(bld);
-      return PkeyPtr(key);
-    }
-    if (kty == "OKP") {
-      auto raw = b64url_strict(jstr_key(jwk, "x"), "signature");
-      if (raw.size() != 32) throw Error("signature", "the key " + kid + " cannot be read: bad Ed25519 key");
-      EVP_PKEY* key = EVP_PKEY_new_raw_public_key(EVP_PKEY_ED25519, nullptr, raw.data(), raw.size());
-      if (key == nullptr) throw Error("signature", "the key " + kid + " cannot be read: bad Ed25519 key");
-      return PkeyPtr(key);
-    }
-  } catch (const Error& err) {
-    if (err.what() == std::string("the JWS signature is not base64url") ||
-        std::string(err.what()).find("cannot be read") != std::string::npos) {
-      if (std::string(err.what()).find("cannot be read") != std::string::npos) throw;
-      throw Error("signature", "the key " + kid + " cannot be read: " + err.what());
-    }
-    throw;
-  }
-  throw Error("signature", "the key " + kid + " cannot be read: unsupported " + kty);
-}
-
 std::vector<unsigned char> ecdsa_der_to_raw(const unsigned char* der, size_t der_len, int size) {
   const unsigned char* p = der;
   ECDSA_SIG* sig = d2i_ECDSA_SIG(nullptr, &p, static_cast<long>(der_len));
@@ -380,26 +263,6 @@ std::vector<unsigned char> ecdsa_der_to_raw(const unsigned char* der, size_t der
   return out;
 }
 
-std::vector<unsigned char> raw_to_ecdsa_der(const unsigned char* sig, size_t sig_len) {
-  if (sig_len == 0 || sig_len % 2 != 0) return {};
-  size_t size = sig_len / 2;
-  BIGNUM* r = BN_bin2bn(sig, static_cast<int>(size), nullptr);
-  BIGNUM* s = BN_bin2bn(sig + size, static_cast<int>(size), nullptr);
-  ECDSA_SIG* ecdsa = ECDSA_SIG_new();
-  if (r == nullptr || s == nullptr || ecdsa == nullptr || ECDSA_SIG_set0(ecdsa, r, s) != 1) {
-    BN_free(r);
-    BN_free(s);
-    ECDSA_SIG_free(ecdsa);
-    return {};
-  }
-  int len = i2d_ECDSA_SIG(ecdsa, nullptr);
-  std::vector<unsigned char> der(static_cast<size_t>(len));
-  unsigned char* p = der.data();
-  i2d_ECDSA_SIG(ecdsa, &p);
-  ECDSA_SIG_free(ecdsa);
-  return der;
-}
-
 std::string sf_string(const std::string& value) {
   std::string escaped;
   for (char c : value) {
@@ -413,6 +276,21 @@ std::string lower_header(std::string name) {
   for (char& c : name)
     if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
   return name;
+}
+
+sigalg::Jwk sigalg_jwk(const Json& key) {
+  sigalg::Jwk jwk;
+  jwk.kid = jstr_key(key, "kid");
+  jwk.kty = jstr_key(key, "kty");
+  jwk.crv = jstr_key(key, "crv");
+  jwk.alg = jstr_key(key, "alg");
+  jwk.use = jstr_key(key, "use");
+  jwk.x = jstr_key(key, "x");
+  jwk.y = jstr_key(key, "y");
+  jwk.n = jstr_key(key, "n");
+  jwk.e = jstr_key(key, "e");
+  jwk.pub = jstr_key(key, "pub");
+  return jwk;
 }
 
 }  // namespace
@@ -541,36 +419,6 @@ std::vector<unsigned char> sign_message(const ClientKey& key, const std::string&
   return der;
 }
 
-bool verify_message(EVP_PKEY* pub, const std::string& alg, const std::string& data, const unsigned char* sig,
-                    size_t sig_len) {
-  if (pub == nullptr || sig == nullptr) return false;
-  std::unique_ptr<EVP_MD_CTX, MdFree> ctx(EVP_MD_CTX_new());
-  if (EVP_PKEY_id(pub) == EVP_PKEY_ED25519) {
-    if (!is_eddsa(alg)) return false;
-    if (EVP_DigestVerifyInit(ctx.get(), nullptr, nullptr, nullptr, pub) != 1) return false;
-    return EVP_DigestVerify(ctx.get(), sig, sig_len, reinterpret_cast<const unsigned char*>(data.data()), data.size()) ==
-           1;
-  }
-  const EVP_MD* md = md_for(alg);
-  if (md == nullptr) return false;
-  EVP_PKEY_CTX* pctx = nullptr;
-  if (EVP_DigestVerifyInit(ctx.get(), &pctx, md, nullptr, pub) != 1) return false;
-  const unsigned char* verify_sig = sig;
-  size_t verify_len = sig_len;
-  std::vector<unsigned char> der;
-  if (EVP_PKEY_id(pub) == EVP_PKEY_EC) {
-    der = raw_to_ecdsa_der(sig, sig_len);
-    if (der.empty()) return false;
-    verify_sig = der.data();
-    verify_len = der.size();
-  } else if (alg.rfind("PS", 0) == 0) {
-    EVP_PKEY_CTX_set_rsa_padding(pctx, RSA_PKCS1_PSS_PADDING);
-    EVP_PKEY_CTX_set_rsa_pss_saltlen(pctx, RSA_PSS_SALTLEN_DIGEST);
-  }
-  return EVP_DigestVerify(ctx.get(), verify_sig, verify_len, reinterpret_cast<const unsigned char*>(data.data()),
-                          data.size()) == 1;
-}
-
 std::map<std::string, std::string> sign_http(const ClientKey& key, const std::string& method, const std::string& url,
                                              const std::map<std::string, std::string>& headers, const std::string* body) {
   std::string href = url;
@@ -679,24 +527,19 @@ JwsParts verify_jws_with_keys(const std::string& token, const std::vector<Json>&
   }
   if (payload.type != Type::Object) throw Error("signature", "the token's payload is not a JSON object");
   std::string alg = jstr_key(header, "alg");
-  std::string kty = kty_for_alg(alg);
+  std::string kty = sigalg::jws_kty(alg);
   if (kty.empty()) {
     std::string shown = alg.empty() ? "(no alg)" : alg;
     throw Error("signature", "the token is signed with " + shown + ", which this client does not verify (" +
-                                 supported_jws() + ")");
+                                 sigalg::jws_algorithm_list() + ")");
   }
   if (header.has("crit")) throw Error("signature", "the token's header has a crit member this client does not understand");
   std::string kid;
   if (const Json* kid_value = header.get("kid"); kid_value != nullptr && kid_value->type == Type::String) kid = kid_value->text;
-  std::vector<const Json*> candidates;
+  std::vector<sigalg::Jwk> candidates;
   for (const auto& key : keys) {
-    if (!kid.empty() && jstr_key(key, "kid") != kid) continue;
-    if (jstr_key(key, "kty") != kty) continue;
-    std::string use = jstr_key(key, "use");
-    if (!use.empty() && use != "sig") continue;
-    std::string key_alg = jstr_key(key, "alg");
-    if (!key_alg.empty() && key_alg != alg) continue;
-    candidates.push_back(&key);
+    sigalg::Jwk jwk = sigalg_jwk(key);
+    if (sigalg::jwk_applies(alg, kid, jwk)) candidates.push_back(std::move(jwk));
   }
   if (candidates.empty()) {
     std::string suffix = kid.empty() ? "" : " with kid " + kid;
@@ -704,13 +547,11 @@ JwsParts verify_jws_with_keys(const std::string& token, const std::vector<Json>&
   }
   auto signature = b64url_strict(parts[2], "signature");
   std::string data = parts[0] + "." + parts[1];
-  for (const Json* jwk : candidates) {
+  for (const auto& jwk : candidates) {
     try {
-      PkeyPtr pub = pkey_from_jwk(*jwk);
-      if (verify_message(pub.get(), alg, data, signature.data(), signature.size())) {
-        return JwsParts{header, payload};
-      }
-    } catch (const Error&) {
+      if (sigalg::verify_jws(alg, jwk, data, signature.data(), signature.size())) return JwsParts{header, payload};
+    } catch (const sigalg::Unavailable& unavailable) {
+      throw Error("signature", std::string("the token cannot be verified: ") + unavailable.what());
     }
   }
   throw Error("signature", "the token's signature does not verify against the published keys");
