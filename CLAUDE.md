@@ -54,6 +54,8 @@ Omitted or `true` keeps CAEP and RISC on, and the resolved configuration omits `
 
 The README's [Signature algorithms](README.md#signature-algorithms) section is the one list of what the library verifies (Security Event Tokens and the GNAP `id_token` assertion, through `src/sigalg.cpp` and the JWS check in `src/crypto.cpp`), with its runtime: OpenSSL 3.5 or later, which CMake, Conan and the trixie images ask for; the code does not compile against older headers. Change it with the code, and do not list an algorithm without a vector. `tests/sig_vectors.cpp` holds it: it runs the iya-sts interop vectors in `tests/vectors` (data only, never iya-sts code; regenerate with `sig-interop-vectors/generate.mjs`; wire formats in sig-interop-vectors/SPEC.md) and `TestEveryListedAlgorithmHasAPassingVector` fails when a listed algorithm has no vector that verifies.
 
+The same section's [Signed by the library](README.md#signed-by-the-library) table and the [Encryption algorithms](README.md#encryption-algorithms) section say what the library itself signs (the `httpsig` and `jwsd` key proofs, from `sign_message`, `sign_http` and `make_detached_jws` in `src/crypto.cpp`; the algorithm comes from the key in `load_client_key`, never from configuration) and that it encrypts nothing. Change them with that code.
+
 ## License
 
 MIT. Copyright (c) 2026 Iya CyberSecurity Solutions, LLC.

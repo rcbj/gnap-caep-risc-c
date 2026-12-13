@@ -8,6 +8,8 @@ The protocol is implemented once, in C++. `iya::gnap::Client` and `iya::gnap::Si
 
 ## Signature algorithms
 
+### Verified
+
 `src/sigalg.cpp` verifies every signature iya-sts can put on what this library receives: the Security Event Tokens of the Shared Signals stream (`SignalsReceiver`) and the `id_token` assertion in a GNAP subject. Both go through the one JWS check in `src/crypto.cpp` that `verify_compact_jws` (C: `iya_gnap_verify_jws`) also runs, which accepts exactly the algorithms `sigalg::jws_algorithms()` lists:
 
 | Algorithm | Kind | Verified on | Notes |
@@ -42,6 +44,26 @@ The protocol is implemented once, in C++. `iya::gnap::Client` and `iya::gnap::Si
 - **Refused:** `none`, `HS256`/`HS384`/`HS512` and every other name not in the table (the error lists the table's names), and a header with `crit`.
 - **Runtime:** OpenSSL 3.5 or later (Apache-2.0) does all of it: ML-DSA, SLH-DSA and the FIPS 204 context string need 3.5. CMake asks for it (`find_package(OpenSSL 3.5 REQUIRED)`), the Conan recipes require `openssl/[>=3.5 <4]`, the code does not compile against older headers (`#error`), and a process that loads an older `libcrypto` at run time refuses a post-quantum signature with "needs OpenSSL 3.5 or later; this process runs …" instead of a verdict. C++17, CMake 3.16 or later; the Docker images are Debian trixie (OpenSSL 3.5).
 - **Interop:** `tests/sig_vectors.cpp` runs every vector in `tests/vectors` (made by iya-sts's own signer) through `verify_compact_jws`, the check the receiver runs: every valid one verifies, every invalid one is refused with the `signature` error, HMAC vectors are refused as SETs, and `TestEveryListedAlgorithmHasAPassingVector` fails if an algorithm on the list has no passing vector.
+
+### Signed by the library
+
+The library signs with the one client key in `privateKey` (PEM, `file:` or `env:`). The algorithm is not a setting: `load_client_key` in `src/crypto.cpp` derives it from the key, writes it into the key's JWK (`alg`, with `kid` = the RFC 7638 SHA-256 thumbprint), and registers that JWK by value in every grant request, so the server knows the algorithm before it sees a signature. `keyProof` chooses how the key is proved: `mtls`, `httpsig` or `jwsd`; omitted, `mtls` when `certificate` is set and `httpsig` otherwise.
+
+| What is signed | Algorithms offered | Default | Key types / sizes | How it is chosen (config option) |
+|---|---|---|---|---|
+| GNAP key proof `httpsig`: HTTP Message Signatures (RFC 9421) on every request to the grant, continuation, token-management and resource URLs (`Client::proof_headers`, `Client::authorization_headers`) | `ES256`, `ES384`, `ES512` (ECDSA, signature `r \|\| s`), `RS256` (RSA PKCS#1 v1.5, SHA-256), `EdDSA` (Ed25519) | derived from the key | EC P-256 → `ES256`, P-384 → `ES384`, P-521 → `ES512` (the curve is read from the key's size); RSA → `RS256` (no minimum size is enforced on the client key: use 2048 bits or more); Ed25519 → `EdDSA`. Ed448 and other key types are refused at load. | `keyProof: "httpsig"` (the default without `certificate`). Label `sig1`; covered components `"@method"`, `"@target-uri"`, plus `"content-digest"` (`sha-256`, RFC 9530) when there is a body and `"authorization"` when an access token is sent; parameters `created`, `nonce` (16 random octets), `keyid` (the thumbprint) and `tag="gnap"`. No `alg` parameter: the algorithm is the registered key's. |
+| GNAP key proof `jwsd`: detached JWS in the `Detached-JWS` header (RFC 9635 §7.3.3) | same as `httpsig` | derived from the key | same as `httpsig` | `keyProof: "jwsd"`. Header `alg`, `kid`, `typ` `gnap-binding-jwsd`, `htm`, `uri`, `created`, and `ath` (base64url SHA-256 of the access token) when one is sent; the payload is the base64url SHA-256 of the body. |
+| GNAP key proof `mtls`: the TLS 1.2+ client certificate handshake (RFC 9635 §7.3.1) | whatever OpenSSL negotiates for the key's type | — | the same key types as above; the certificate must be the key's public half | `keyProof: "mtls"` (the default when `certificate` is set; needs an https grant endpoint). The library signs no message itself: OpenSSL signs the handshake. |
+| Self-signed client certificate (`create_self_signed`, C `iya_gnap_create_self_signed`) | `ecdsa-with-SHA256` | — | a new EC P-256 key; valid 3 years; `digitalSignature`, `CA:FALSE` | a helper for setting up `mtls`; nothing calls it unless the application does |
+
+- `PS256`/`PS384`/`PS512`, `RS384`/`RS512`, `ES256K`, `Ed448`, ML-DSA, SLH-DSA and the composites are verified (above) but never used to sign: an RSA key always signs `RS256`. The library makes no DPoP proofs, no `private_key_jwt` client assertions and no request objects (GNAP has none).
+- The embedded Remote PEP (`pep` section) signs its own RFC 7523 assertion and DPoP proofs with its own `assertionKey`; that signing is done by [`iya-pep-c`](https://github.com/rcbj/iya-pep-c), not by this library (see [docs/remote-pep.md](docs/remote-pep.md)).
+
+## Encryption algorithms
+
+This library performs no encryption or decryption: GNAP and the Shared Signals stream carry signed JSON only, and a JWE (five-part token) is refused as "not a compact JWS". TLS (1.2 or later, through OpenSSL in `src/http.cpp`) is the transport's, not a library feature.
+
+**Other cryptography:** interaction finish hash `sha-256` (RFC 9635 §4.2.3; `hashMethod` accepts only `sha-256`, compared in constant time); `Content-Digest` `sha-256`; `ath` SHA-256; key `kid` = RFC 7638 JWK thumbprint (SHA-256); `mtls` certificate thumbprint SHA-256 of the DER; client nonces (24 octets) and HTTP signature nonces (16 octets) from OpenSSL `RAND_bytes`.
 
 ## Build and tests
 
