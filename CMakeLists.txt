@@ -59,6 +59,7 @@ add_library(iya_gnap
   src/codec.cpp
   src/crypto.cpp
   src/sigalg.cpp
+  src/signer.cpp
   src/http.cpp
   src/config.cpp
   src/subject.cpp
@@ -167,6 +168,21 @@ foreach(name ${IYA_GNAP_TRUST_TESTS})
 endforeach()
 add_test(NAME CppSmoke COMMAND gnap_cpp_smoke)
 # The signature interop vectors (tests/vectors, made by iya-sts's signer) through verify_compact_jws.
+# What the client signs: every key proof with every algorithm (tests/outbound.cpp);
+# OUTBOUND_ARTIFACTS=<dir> also writes them for the sig-interop-vectors outbound harness.
+add_executable(gnap_outbound tests/outbound.cpp)
+target_include_directories(gnap_outbound PRIVATE tests src include)
+target_compile_definitions(gnap_outbound PRIVATE OUTBOUND_VECTORS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/vectors/outbound")
+target_link_libraries(gnap_outbound PRIVATE iya_gnap OpenSSL::Crypto)
+foreach(name
+    TestEveryAlgorithmSignsHttpsig
+    TestEveryAlgorithmSignsJwsd
+    TestEveryAlgorithmSignsJws
+    TestKeyRules
+    TestConfigReadsKeyAlgorithmAndJws)
+  add_test(NAME ${name} COMMAND gnap_outbound ${name})
+endforeach()
+
 add_executable(gnap_sig_vectors tests/sig_vectors.cpp)
 target_include_directories(gnap_sig_vectors PRIVATE tests src include)
 target_compile_definitions(gnap_sig_vectors PRIVATE SIG_VECTORS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/vectors")

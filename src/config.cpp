@@ -13,9 +13,9 @@
 namespace iya::gnap {
 namespace {
 
-const char* kProofs[] = {"mtls", "httpsig", "jwsd"};
+const char* kProofs[] = {"mtls", "httpsig", "jwsd", "jws"};
 
-std::string proofs_joined() { return "mtls, httpsig, jwsd"; }
+std::string proofs_joined() { return "mtls, httpsig, jwsd, jws"; }
 
 bool exact_bool(const Json* value, bool& out) {
   if (value == nullptr || value->type != Type::Bool) return false;
@@ -179,7 +179,11 @@ FullConfig resolve_full(const std::string& text, const std::string& base_dir) {
   if (!jstr_key(raw, "certificate").empty()) {
     certificate = key_value(jstr_key(raw, "certificate"), base_dir, "the certificate");
   }
-  auto key = load_client_key(private_key, certificate, proof_raw);
+  const Json* alg_value = raw.get("keyAlgorithm");
+  if (alg_value != nullptr && alg_value->type != Type::Null && alg_value->type != Type::String) {
+    throw Error("config", "keyAlgorithm must be a string");
+  }
+  auto key = load_client_key(private_key, certificate, proof_raw, jstr_key(raw, "keyAlgorithm"));
   if (key->proof == "mtls") {
     Url parsed;
     if (!parse_absolute(grant_endpoint, parsed) || parsed.scheme != "https") {
