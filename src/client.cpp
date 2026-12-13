@@ -279,10 +279,15 @@ std::map<std::string, std::string> proof_headers_of(const FullConfig& config, co
                                                     const std::map<std::string, std::string>& extra) {
   std::map<std::string, std::string> headers = extra;
   if (!token.empty()) headers["authorization"] = "GNAP " + token;
+  if (config.key->proof == "jws" && body != nullptr && !body->empty()) {
+    throw Error("config", "the jws key proof replaces the request body with a JWS (RFC 9635 7.3.4), so it has no proof "
+                          "headers for a body: send it with Client::call, or use keyProof jwsd");
+  }
   if (config.key->proof == "httpsig") {
     auto signed_headers = sign_http(*config.key, method, url, headers, body);
     for (const auto& item : signed_headers) headers[item.first] = item.second;
-  } else if (config.key->proof == "jwsd") {
+  } else if (config.key->proof == "jwsd" || (config.key->proof == "jws" && (body == nullptr || body->empty()))) {
+    // RFC 9635 7.3.4: a jws proof of a request with no body is the detached form.
     headers["detached-jws"] = make_detached_jws(*config.key, method, url, body, token);
   }
   return headers;
@@ -298,6 +303,16 @@ Json signed_json(const FullConfig& config, const std::string& method, const std:
     text = &dumped;
   }
   std::map<std::string, std::string> extra;
+  if (text != nullptr && config.key->proof == "jws") {
+    // RFC 9635 7.3.4: the body is the compact JWS whose payload is the JSON request.
+    std::string jws = make_attached_jws(*config.key, method, url, dumped, token);
+    std::map<std::string, std::string> headers;
+    if (!token.empty()) headers["authorization"] = "GNAP " + token;
+    headers["content-type"] = "application/jose";
+    headers["accept"] = "application/json";
+    Answer answer = http_send(url, method, headers, &jws, tls_of(config), "protocol");
+    return read_answer(answer);
+  }
   if (text != nullptr) extra["content-type"] = "application/json";
   auto headers = proof_headers_of(config, method, url, text, token, extra);
   headers["accept"] = "application/json";
@@ -815,6 +830,11 @@ std::map<std::string, std::string> Client::authorization_headers(const Grant& gr
 
 Answer Client::call(const Grant& grant, const std::string& url, const std::string& method, const std::string* body) {
   std::string verb = method.empty() ? "GET" : method;
+  if (impl_->config.key->proof == "jws" && body != nullptr && !body->empty()) {
+    std::string jws = make_attached_jws(*impl_->config.key, verb, url, *body, grant.access_token);
+    std::map<std::string, std::string> headers{{"authorization", "GNAP " + grant.access_token}, {"content-type", "application/jose"}};
+    return http_send(url, verb, headers, &jws, tls_of(impl_->config), "protocol");
+  }
   auto headers = authorization_headers(grant, verb, url, body);
   return http_send(url, verb, headers, body, tls_of(impl_->config), "protocol");
 }

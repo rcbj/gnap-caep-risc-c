@@ -5,6 +5,7 @@
 
 #include "codec.hpp"
 #include "sigalg.hpp"
+#include "signer.hpp"
 #include "url.hpp"
 #include "util.hpp"
 
@@ -67,106 +68,6 @@ std::vector<unsigned char> bn_pad(const BIGNUM* bn, int size) {
   std::vector<unsigned char> out(static_cast<size_t>(size));
   if (bn != nullptr) BN_bn2binpad(bn, out.data(), size);
   return out;
-}
-
-int curve_size_bits(EVP_PKEY* key) { return EVP_PKEY_bits(key); }
-
-std::string curve_name_from_bits(int bits) {
-  if (bits == 256) return "P-256";
-  if (bits == 384) return "P-384";
-  if (bits == 521) return "P-521";
-  throw Error("config", "a key of this type is not a GNAP client key this library loads");
-}
-
-const EVP_MD* md_for(const std::string& alg) {
-  if (alg == "ES256" || alg == "RS256" || alg == "PS256") return EVP_sha256();
-  if (alg == "ES384" || alg == "RS384" || alg == "PS384") return EVP_sha384();
-  if (alg == "ES512" || alg == "RS512" || alg == "PS512") return EVP_sha512();
-  return nullptr;
-}
-
-bool is_eddsa(const std::string& alg) { return alg == "EdDSA" || alg == "Ed25519"; }
-
-std::string kty_of(EVP_PKEY* key) {
-  int id = EVP_PKEY_id(key);
-  if (id == EVP_PKEY_EC) return "EC";
-  if (id == EVP_PKEY_RSA) return "RSA";
-  if (id == EVP_PKEY_ED25519) return "OKP";
-  throw Error("config", "a key of this type is not a GNAP client key this library loads");
-}
-
-std::map<std::string, std::string> jwk_of_pkey(EVP_PKEY* key) {
-  std::map<std::string, std::string> jwk;
-  std::string kty = kty_of(key);
-  jwk["kty"] = kty;
-  if (kty == "EC") {
-    jwk["crv"] = curve_name_from_bits(curve_size_bits(key));
-    BIGNUM* x = nullptr;
-    BIGNUM* y = nullptr;
-    if (EVP_PKEY_get_bn_param(key, OSSL_PKEY_PARAM_EC_PUB_X, &x) != 1 ||
-        EVP_PKEY_get_bn_param(key, OSSL_PKEY_PARAM_EC_PUB_Y, &y) != 1) {
-      BN_free(x);
-      BN_free(y);
-      throw Error("config", "a key of this type is not a GNAP client key this library loads");
-    }
-    int size = (curve_size_bits(key) + 7) / 8;
-    jwk["x"] = b64url_vec(bn_pad(x, size));
-    jwk["y"] = b64url_vec(bn_pad(y, size));
-    BN_free(x);
-    BN_free(y);
-  } else if (kty == "RSA") {
-    BIGNUM* n = nullptr;
-    BIGNUM* e = nullptr;
-    if (EVP_PKEY_get_bn_param(key, OSSL_PKEY_PARAM_RSA_N, &n) != 1 ||
-        EVP_PKEY_get_bn_param(key, OSSL_PKEY_PARAM_RSA_E, &e) != 1) {
-      BN_free(n);
-      BN_free(e);
-      throw Error("config", "a key of this type is not a GNAP client key this library loads");
-    }
-    jwk["n"] = b64url_vec(bn_bytes(n));
-    jwk["e"] = b64url_vec(bn_bytes(e));
-    BN_free(n);
-    BN_free(e);
-  } else {
-    size_t len = 32;
-    unsigned char raw[32];
-    if (EVP_PKEY_get_raw_public_key(key, raw, &len) != 1 || len != 32) {
-      throw Error("config", "a key of this type is not a GNAP client key this library loads");
-    }
-    jwk["crv"] = "Ed25519";
-    jwk["x"] = b64url_encode(raw, len);
-  }
-  return jwk;
-}
-
-std::string thumbprint_of(const std::map<std::string, std::string>& jwk) {
-  std::string raw;
-  if (jwk.at("kty") == "EC") {
-    raw = std::string("{\"crv\":\"") + jwk.at("crv") + "\",\"kty\":\"EC\",\"x\":\"" + jwk.at("x") + "\",\"y\":\"" +
-          jwk.at("y") + "\"}";
-  } else if (jwk.at("kty") == "RSA") {
-    raw = std::string("{\"e\":\"") + jwk.at("e") + "\",\"kty\":\"RSA\",\"n\":\"" + jwk.at("n") + "\"}";
-  } else if (jwk.at("kty") == "OKP") {
-    raw = std::string("{\"crv\":\"") + jwk.at("crv") + "\",\"kty\":\"OKP\",\"x\":\"" + jwk.at("x") + "\"}";
-  } else {
-    throw Error("config", "a " + jwk.at("kty") + " key is not a GNAP client key this library loads");
-  }
-  return b64url_encode(sha256_bytes(raw));
-}
-
-std::string alg_of(const std::map<std::string, std::string>& jwk) {
-  auto found = jwk.find("alg");
-  if (found != jwk.end() && !found->second.empty() && found->second != "none") return found->second;
-  if (jwk.at("kty") == "EC") {
-    if (jwk.at("crv") == "P-256") return "ES256";
-    if (jwk.at("crv") == "P-384") return "ES384";
-    if (jwk.at("crv") == "P-521") return "ES512";
-    std::string shown = jwk.at("crv").empty() ? "(none)" : jwk.at("crv");
-    throw Error("config", "the curve " + shown + " has no signature algorithm");
-  }
-  if (jwk.at("kty") == "RSA") return "RS256";
-  if (jwk.at("kty") == "OKP") return "EdDSA";
-  throw Error("config", "a " + jwk.at("kty") + " key is not a GNAP client key this library loads");
 }
 
 PkeyPtr read_private(const std::string& pem) {
@@ -247,22 +148,6 @@ std::vector<unsigned char> b64url_strict(const std::string& value, const std::st
   return out;
 }
 
-std::vector<unsigned char> ecdsa_der_to_raw(const unsigned char* der, size_t der_len, int size) {
-  const unsigned char* p = der;
-  ECDSA_SIG* sig = d2i_ECDSA_SIG(nullptr, &p, static_cast<long>(der_len));
-  if (sig == nullptr) throw Error("signature", "the signature could not be read");
-  const BIGNUM* r = nullptr;
-  const BIGNUM* s = nullptr;
-  ECDSA_SIG_get0(sig, &r, &s);
-  std::vector<unsigned char> out(static_cast<size_t>(size * 2));
-  if (BN_bn2binpad(r, out.data(), size) < 0 || BN_bn2binpad(s, out.data() + size, size) < 0) {
-    ECDSA_SIG_free(sig);
-    throw Error("signature", "the signature could not be read");
-  }
-  ECDSA_SIG_free(sig);
-  return out;
-}
-
 std::string sf_string(const std::string& value) {
   std::string escaped;
   for (char c : value) {
@@ -295,35 +180,94 @@ sigalg::Jwk sigalg_jwk(const Json& key) {
 
 }  // namespace
 
-ClientKey::~ClientKey() { EVP_PKEY_free(pkey); }
+ClientKey::~ClientKey() = default;
+
+namespace {
+
+// A private JWK as given in privateKey (JSON text): the members Signer::FromJwk reads.
+sigalg::PrivateJwk private_jwk_of(const std::string& text) {
+  Json doc;
+  try {
+    doc = Json::parse(text);
+  } catch (const Error&) {
+    throw Error("config", "the private key could not be read: not a PEM key and not a JSON JWK");
+  }
+  if (doc.type != Type::Object) throw Error("config", "the private key could not be read: the JWK is not a JSON object");
+  sigalg::PrivateJwk jwk;
+  jwk.kty = jstr_key(doc, "kty");
+  jwk.crv = jstr_key(doc, "crv");
+  jwk.alg = jstr_key(doc, "alg");
+  jwk.x = jstr_key(doc, "x");
+  jwk.y = jstr_key(doc, "y");
+  jwk.d = jstr_key(doc, "d");
+  jwk.n = jstr_key(doc, "n");
+  jwk.e = jstr_key(doc, "e");
+  jwk.p = jstr_key(doc, "p");
+  jwk.q = jstr_key(doc, "q");
+  jwk.dp = jstr_key(doc, "dp");
+  jwk.dq = jstr_key(doc, "dq");
+  jwk.qi = jstr_key(doc, "qi");
+  jwk.pub = jstr_key(doc, "pub");
+  jwk.priv = jstr_key(doc, "priv");
+  return jwk;
+}
+
+std::string joined(const std::vector<std::string>& items) {
+  std::string out;
+  for (size_t i = 0; i < items.size(); i++) out += (i ? ", " : "") + items[i];
+  return out;
+}
+
+}  // namespace
+
+const std::vector<std::string>& key_proof_algorithms() { return sigalg::signing_algorithms(); }
+
+bool pending_iya_sts_2709(const std::string& alg) {
+  // The post-quantum algorithms: AKP keys (ML-DSA, SLH-DSA and the composites).
+  return alg.rfind("ML-DSA-", 0) == 0 || alg.rfind("SLH-DSA-", 0) == 0;
+}
 
 std::shared_ptr<ClientKey> load_client_key(const std::string& private_pem, const std::string& certificate_pem,
-                                           const std::string& proof) {
-  PkeyPtr private_key = read_private(private_pem);
-  auto jwk = jwk_of_pkey(private_key.get());
-  jwk["alg"] = alg_of(jwk);
-  std::string thumb = thumbprint_of(jwk);
-  jwk["kid"] = thumb;
+                                           const std::string& proof, const std::string& algorithm) {
+  std::shared_ptr<sigalg::Signer> signer;
+  try {
+    std::string text = trim_copy(private_pem);
+    if (!text.empty() && text[0] == '{') {
+      signer = std::make_shared<sigalg::Signer>(sigalg::Signer::FromJwk(private_jwk_of(text)));
+    } else {
+      signer = std::make_shared<sigalg::Signer>(sigalg::Signer::FromPem(private_pem));
+    }
+  } catch (const sigalg::KeyError& err) {
+    throw Error("config", std::string("the private key cannot sign a GNAP key proof: ") + err.what());
+  }
+  std::string alg = trim_copy(algorithm);
+  if (alg.empty()) alg = signer->default_algorithm();
+  if (!signer->can_sign(alg)) {
+    throw Error("config", "keyAlgorithm " + alg + " is not one this key signs (" + joined(signer->algorithms()) + ")");
+  }
+  std::string kid = signer->thumbprint();
   CertPtr cert;
   if (!trim_copy(certificate_pem).empty()) {
     cert = read_cert(certificate_pem);
     PkeyPtr pub(X509_get_pubkey(cert.get()));
-    if (!pub || EVP_PKEY_eq(private_key.get(), pub.get()) != 1) {
+    if (signer->pkey() == nullptr || !pub || EVP_PKEY_eq(signer->pkey(), pub.get()) != 1) {
       throw Error("config", "the certificate is not the public half of the private key");
     }
   }
   std::string chosen = proof;
   if (chosen.empty()) chosen = cert ? "mtls" : "httpsig";
-  if (chosen != "mtls" && chosen != "httpsig" && chosen != "jwsd") {
-    throw Error("config", "keyProof must be mtls, httpsig, jwsd, not " + chosen);
+  if (chosen != "mtls" && chosen != "httpsig" && chosen != "jwsd" && chosen != "jws") {
+    throw Error("config", "keyProof must be mtls, httpsig, jwsd, jws, not " + chosen);
   }
   if (chosen == "mtls" && !cert) throw Error("config", "keyProof \"mtls\" needs certificate");
   auto out = std::make_shared<ClientKey>();
-  out->private_pem = pkcs8_pem(private_key.get());
-  out->alg = jwk["alg"];
-  out->kid = jwk["kid"];
-  out->jwk = jwk;
-  out->pkey = private_key.release();
+  // The PEM the TLS client (mtls) and the PEP's key-separation check read; a
+  // composite key has no single OpenSSL key, so it is its private JWK.
+  out->private_pem = signer->pkey() != nullptr ? pkcs8_pem(signer->pkey()) : signer->private_jwk_json();
+  out->alg = alg;
+  out->kid = kid;
+  out->public_jwk = signer->public_jwk_json(alg, kid);
+  out->signer = signer;
   if (chosen == "mtls") {
     auto blocks = cert_blocks(certificate_pem);
     std::string leaf_source = certificate_pem;
@@ -344,7 +288,7 @@ std::shared_ptr<ClientKey> load_client_key(const std::string& private_pem, const
     return out;
   }
   out->proof = chosen;
-  out->thumb = jwk["kid"];
+  out->thumb = kid;
   out->cert_pem = certificate_pem;
   return out;
 }
@@ -357,66 +301,22 @@ Json public_key_object(const ClientKey& key) {
     out.set("cert", Json::str(trim_copy(key.cert_pem)));
     return out;
   }
-  if (key.jwk.empty()) throw Error("config", key.proof + " needs a JWK");
-  Json jwk = Json::object();
-  jwk.set("kty", Json::str(key.jwk.at("kty")));
-  for (const char* name : {"crv", "x", "y", "n", "e"}) {
-    auto found = key.jwk.find(name);
-    if (found != key.jwk.end() && !found->second.empty()) jwk.set(name, Json::str(found->second));
-  }
-  jwk.set("alg", Json::str(key.alg));
-  jwk.set("kid", Json::str(key.kid));
+  if (key.public_jwk.empty()) throw Error("config", key.proof + " needs a JWK");
   Json out = Json::object();
   out.set("proof", Json::str(key.proof));
-  out.set("jwk", std::move(jwk));
+  // RFC 9635 7.1: the JWK carries alg (the key proof's algorithm) and kid (iya-sts
+  // refuses a JWK without both).
+  out.set("jwk", Json::parse(key.public_jwk));
   return out;
 }
 
 std::vector<unsigned char> sign_message(const ClientKey& key, const std::string& data) {
-  if (key.pkey == nullptr) throw Error("config", "a key of this type is not a GNAP client key this library loads");
-  if (EVP_PKEY_id(key.pkey) == EVP_PKEY_ED25519) {
-    if (!is_eddsa(key.alg)) throw Error("config", "this library does not sign with " + key.alg);
-    std::unique_ptr<EVP_MD_CTX, MdFree> ctx(EVP_MD_CTX_new());
-    size_t len = 0;
-    if (EVP_DigestSignInit(ctx.get(), nullptr, nullptr, nullptr, key.pkey) != 1 ||
-        EVP_DigestSign(ctx.get(), nullptr, &len, reinterpret_cast<const unsigned char*>(data.data()), data.size()) !=
-            1) {
-      throw Error("signature", "the signature could not be made");
-    }
-    std::vector<unsigned char> out(len);
-    if (EVP_DigestSign(ctx.get(), out.data(), &len, reinterpret_cast<const unsigned char*>(data.data()), data.size()) !=
-        1) {
-      throw Error("signature", "the signature could not be made");
-    }
-    out.resize(len);
-    return out;
+  if (!key.signer) throw Error("config", "a key of this type is not a GNAP client key this library loads");
+  try {
+    return key.signer->sign(key.alg, data.data(), data.size());
+  } catch (const sigalg::KeyError& err) {
+    throw Error("signature", std::string("the signature could not be made: ") + err.what());
   }
-  const EVP_MD* md = md_for(key.alg);
-  if (md == nullptr) throw Error("config", "this library does not sign with " + key.alg);
-  std::unique_ptr<EVP_MD_CTX, MdFree> ctx(EVP_MD_CTX_new());
-  EVP_PKEY_CTX* pctx = nullptr;
-  if (EVP_DigestSignInit(ctx.get(), &pctx, md, nullptr, key.pkey) != 1) {
-    throw Error("signature", "the signature could not be made");
-  }
-  if (key.alg.rfind("PS", 0) == 0) {
-    EVP_PKEY_CTX_set_rsa_padding(pctx, RSA_PKCS1_PSS_PADDING);
-    EVP_PKEY_CTX_set_rsa_pss_saltlen(pctx, RSA_PSS_SALTLEN_DIGEST);
-  }
-  size_t len = 0;
-  if (EVP_DigestSign(ctx.get(), nullptr, &len, reinterpret_cast<const unsigned char*>(data.data()), data.size()) != 1) {
-    throw Error("signature", "the signature could not be made");
-  }
-  std::vector<unsigned char> der(len);
-  if (EVP_DigestSign(ctx.get(), der.data(), &len, reinterpret_cast<const unsigned char*>(data.data()), data.size()) !=
-      1) {
-    throw Error("signature", "the signature could not be made");
-  }
-  der.resize(len);
-  if (EVP_PKEY_id(key.pkey) == EVP_PKEY_EC) {
-    int size = (EVP_PKEY_bits(key.pkey) + 7) / 8;
-    return ecdsa_der_to_raw(der.data(), der.size(), size);
-  }
-  return der;
 }
 
 std::map<std::string, std::string> sign_http(const ClientKey& key, const std::string& method, const std::string& url,
@@ -496,6 +396,29 @@ std::string make_detached_jws(const ClientKey& key, const std::string& method, c
   if (body != nullptr && !body->empty()) payload = b64url_encode(sha256_bytes(*body));
   auto signature = sign_message(key, encoded + "." + payload);
   return encoded + "." + payload + "." + b64url_encode(signature.data(), signature.size());
+}
+
+std::string make_attached_jws(const ClientKey& key, const std::string& method, const std::string& url,
+                              const std::string& body, const std::string& token) {
+  std::string href = url;
+  try {
+    href = href_string(url);
+  } catch (const Error&) {
+  }
+  Json header = Json::object();
+  header.set("alg", Json::str(key.alg));
+  header.set("created", Json::integer(static_cast<long long>(std::time(nullptr))));
+  std::string htm = method;
+  for (char& c : htm)
+    if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
+  header.set("htm", Json::str(htm));
+  header.set("kid", Json::str(key.kid));
+  header.set("typ", Json::str("gnap-binding-jws"));
+  header.set("uri", Json::str(href));
+  if (!token.empty()) header.set("ath", Json::str(b64url_encode(sha256_bytes(token))));
+  std::string signing_input = b64url_encode(header.dump()) + "." + b64url_encode(body);
+  auto signature = sign_message(key, signing_input);
+  return signing_input + "." + b64url_encode(signature.data(), signature.size());
 }
 
 JwsParts verify_jws_with_keys(const std::string& token, const std::vector<Json>& keys) {

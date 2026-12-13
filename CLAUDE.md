@@ -36,7 +36,7 @@ That command is the suite. The demo image does not run it. Tests use an in-proce
 
 - `include/iya/gnap.hpp` the C++ classes
 - `include/iya_gnap.h` the C ABI
-- `src/` the only protocol implementation: JSON, HTTP/1.1, key proofs (mtls, httpsig, jwsd), the grant client, one poll stream, and `src/pep.cpp` (the embedded PEP wiring; the engine is FetchContent `iya-pep-c`, not a copy)
+- `src/` the only protocol implementation: JSON, HTTP/1.1, key proofs (mtls, httpsig, jwsd, jws), the grant client, one poll stream, and `src/pep.cpp` (the embedded PEP wiring; the engine is FetchContent `iya-pep-c`, not a copy)
 - `tests/` C cases, one C++ smoke test, and `tests/pep.cpp`, all linked to the `iya_gnap` library; `tests/sig_vectors.cpp` runs `tests/vectors`
 - `src/demo_main.cpp` the HTTP demo; `demo/gnap.json` the sample configuration (no `pep` section until `configure --pep`)
 - `docs/remote-pep.md` how the embedded PEP is configured and decided
@@ -54,7 +54,7 @@ Omitted or `true` keeps CAEP and RISC on, and the resolved configuration omits `
 
 The README's [Signature algorithms](README.md#signature-algorithms) section is the one list of what the library verifies (Security Event Tokens and the GNAP `id_token` assertion, through `src/sigalg.cpp` and the JWS check in `src/crypto.cpp`), with its runtime: OpenSSL 3.5 or later, which CMake, Conan and the trixie images ask for; the code does not compile against older headers. Change it with the code, and do not list an algorithm without a vector. `tests/sig_vectors.cpp` holds it: it runs the iya-sts interop vectors in `tests/vectors` (data only, never iya-sts code; regenerate with `sig-interop-vectors/generate.mjs`; wire formats in sig-interop-vectors/SPEC.md) and `TestEveryListedAlgorithmHasAPassingVector` fails when a listed algorithm has no vector that verifies.
 
-The same section's [Signed by the library](README.md#signed-by-the-library) table and the [Encryption algorithms](README.md#encryption-algorithms) section say what the library itself signs (the `httpsig` and `jwsd` key proofs, from `sign_message`, `sign_http` and `make_detached_jws` in `src/crypto.cpp`; the algorithm comes from the key in `load_client_key`, never from configuration) and that it encrypts nothing. Change them with that code.
+The same section's [Signed by the library](README.md#signed-by-the-library) table and the [Encryption algorithms](README.md#encryption-algorithms) section say what the library itself signs (the `httpsig`, `jwsd` and `jws` key proofs, from `sign_message`, `sign_http`, `make_detached_jws` and `make_attached_jws` in `src/crypto.cpp`, through `Signer` in `src/signer.cpp`; the algorithm is the key's default or `keyAlgorithm`, checked in `load_client_key`; ES256 stays the P-256 default; post-quantum proofs are pending rcbj/iya-sts#2709) and that it encrypts nothing. Change them with that code. `tests/outbound.cpp` signs every proof with every algorithm; `OUTBOUND_ARTIFACTS=<dir>` writes them for the sig-interop-vectors outbound harness (post-quantum ones carry `known_defect` #2709).
 
 ## License
 
