@@ -2,7 +2,7 @@
 # suite built with ThreadSanitizer (tests/tsan.sh). TSAN=required (CI) fails
 # the build where TSan cannot run; the default skips it out loud.
 # The demo image below does not run it.
-FROM debian:bookworm AS test
+FROM debian:trixie AS test
 ARG TSAN=auto
 # python3 and openssl run scripts/trust_chain.py in tests/trust.cpp.
 RUN apt-get update && apt-get install -y --no-install-recommends build-essential cmake pkg-config libssl-dev ca-certificates git python3 openssl && rm -rf /var/lib/apt/lists/*
@@ -34,7 +34,7 @@ RUN cmake -S . -B /tmp/build-tsan -DIYA_GNAP_PEP=ON -DCMAKE_BUILD_TYPE=Debug \
     && cmake --build /tmp/build-tsan -j \
     && TSAN=$TSAN sh tests/tsan.sh /tmp/build-tsan
 
-FROM debian:bookworm AS build
+FROM debian:trixie AS build
 RUN apt-get update && apt-get install -y --no-install-recommends build-essential cmake pkg-config libssl-dev ca-certificates git && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY CMakeLists.txt VERSION ./
@@ -44,7 +44,7 @@ COPY src src
 COPY tests tests
 RUN cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DIYA_GNAP_PEP=ON && cmake --build build --target gnap-demo
 
-FROM debian:bookworm-slim
+FROM debian:trixie-slim
 RUN apt-get update && apt-get install -y --no-install-recommends python3 ca-certificates && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=build /src/build/gnap-demo /app/gnap-demo
