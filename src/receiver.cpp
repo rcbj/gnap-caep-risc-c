@@ -97,6 +97,7 @@ struct SignalsReceiver::Impl {
   std::string transmitter;
   SignalsReceiver::EndFn on_end;
   SignalsReceiver::HeaderFn headers;
+  SignalsReceiver::UnauthorizedFn on_unauthorized;  // under mu
   std::vector<std::string> events;
   std::vector<std::string> end_on;
   int interval = 5000;
@@ -157,6 +158,8 @@ struct SignalsReceiver::Impl {
     return stream;
   }
 
+  // One call to the transmitter. A 401 goes to on_unauthorized, and then the call is sent once more
+  // with headers asked for again, so a credential the application replaced in the hook is used at once.
   Answer call(const std::string& method, const std::string& url, const Json* body) {
     std::string dumped;
     const std::string* text = nullptr;
@@ -164,6 +167,25 @@ struct SignalsReceiver::Impl {
       dumped = body->dump();
       text = &dumped;
     }
+    Answer answer = send_once(method, url, text);
+    if (answer.status != 401) return answer;
+    SignalsReceiver::UnauthorizedFn hook;
+    {
+      std::lock_guard<std::mutex> lock(mu);
+      hook = on_unauthorized;
+    }
+    if (!hook) return answer;
+    try {
+      hook(method, url);
+    } catch (const std::exception& ex) {
+      std::printf("ssf: the on_unauthorized hook threw: %s\n", ex.what());
+    } catch (...) {
+      std::printf("ssf: the on_unauthorized hook threw\n");
+    }
+    return send_once(method, url, text);
+  }
+
+  Answer send_once(const std::string& method, const std::string& url, const std::string* text) {
     std::map<std::string, std::string> headers_out{{"accept", "application/json"}};
     if (headers) {
       auto extra = headers(method, url, text == nullptr ? "" : *text);
@@ -809,6 +831,11 @@ SignalsReceiver::SignalsReceiver(std::string transmitter_in, EndFn on_end, Heade
 SignalsReceiver::~SignalsReceiver() = default;
 SignalsReceiver::SignalsReceiver(SignalsReceiver&&) noexcept = default;
 SignalsReceiver& SignalsReceiver::operator=(SignalsReceiver&&) noexcept = default;
+
+void SignalsReceiver::set_on_unauthorized(UnauthorizedFn fn) {
+  std::lock_guard<std::mutex> lock(impl_->mu);
+  impl_->on_unauthorized = std::move(fn);
+}
 
 void SignalsReceiver::on(const std::string& type, EventFn fn) {
   std::lock_guard<std::mutex> lock(impl_->mu);

@@ -971,6 +971,115 @@ static void access_of(iya_gnap_access* access, const char* action) {
   access->resource_id = "42";
 }
 
+/* The application's own grant, as a GNAP demo caches it: one token until the on_unauthorized hook
+   drops it, then a new one (#59). */
+static int grant_issued = 0;
+static int grant_cached = 0;
+static int told_n = 0;
+static char told_method[16];
+static char told_url[512];
+
+static char* cached_grant_headers(const char* method, const char* url, const char* body, void* user) {
+  char literal[64];
+  char* out;
+  (void)method;
+  (void)url;
+  (void)body;
+  (void)user;
+  pthread_mutex_lock(&rec_mu);
+  if (!grant_cached) {
+    grant_issued++;
+    grant_cached = grant_issued;
+  }
+  snprintf(literal, sizeof(literal), "{\"authorization\":\"GNAP grant-%d\"}", grant_cached);
+  pthread_mutex_unlock(&rec_mu);
+  out = (char*)malloc(strlen(literal) + 1);
+  memcpy(out, literal, strlen(literal) + 1);
+  return out;
+}
+
+static void drop_grant(const char* method, const char* url, void* user) {
+  (void)user;
+  pthread_mutex_lock(&rec_mu);
+  told_n++;
+  snprintf(told_method, sizeof(told_method), "%s", method ? method : "");
+  snprintf(told_url, sizeof(told_url), "%s", url ? url : "");
+  grant_cached = 0;
+  pthread_mutex_unlock(&rec_mu);
+}
+
+static int test_unauthorized(void) {
+  iya_gnap_error err;
+  iya_gnap_receiver* receiver;
+  char base[256];
+  char sub[1024];
+  char revoked[128];
+  int polls_before;
+  memset(&err, 0, sizeof(err));
+  reset_rec();
+  CHECK(harness_tx_start() == 0);
+  harness_tx_set_valid_token("GNAP grant-1");
+  snprintf(base, sizeof(base), "%s", harness_tx_base());
+  wipe(&err);
+  receiver = iya_gnap_receiver_new(base, on_end, NULL, cached_grant_headers, NULL, 60000, &err);
+  CHECK(receiver != NULL);
+  wipe(&err);
+  CHECK(iya_gnap_receiver_set_on_unauthorized(receiver, drop_grant, NULL, &err) == 0);
+  wipe(&err);
+  CHECK(iya_gnap_receiver_start(receiver, &err) == 0);
+  iya_gnap_receiver_stop(receiver);
+  CHECK(grant_issued == 1);
+  CHECK(told_n == 0);
+  wipe(&err);
+  CHECK(iya_gnap_receiver_track(receiver, "L-a1", "urn:uuid:alice", "", "IDP-A1", &err) == 0);
+  /* The transmitter stops taking grant-1 (its grant was finalized) and takes only a new one. */
+  harness_tx_set_valid_token("GNAP grant-2");
+  snprintf(sub, sizeof(sub),
+           "{\"format\":\"complex\",\"user\":{\"format\":\"iss_sub\",\"iss\":\"%s\",\"sub\":\"urn:uuid:alice\"},"
+           "\"session\":{\"format\":\"opaque\",\"id\":\"IDP-A1\"}}",
+           base);
+  harness_tx_deliver(IYA_GNAP_EVENT_SESSION_REVOKED, sub, 0, revoked, sizeof(revoked));
+  polls_before = harness_tx_polls();
+  wipe(&err);
+  CHECK(iya_gnap_receiver_poll(receiver, &err) == 0);
+  CHECK(told_n == 1);
+  CHECK(strcmp(told_method, "POST") == 0);
+  CHECK(contains(told_url, "/ssf/poll/"));
+  CHECK(grant_issued == 2);
+  CHECK(harness_tx_polls() - polls_before == 2);
+  CHECK(strcmp(harness_tx_authorization(), "GNAP grant-2") == 0);
+  CHECK(ended_n == 1);
+  CHECK(strcmp(ended_id[0], "L-a1") == 0);
+  wipe(&err);
+  CHECK(iya_gnap_receiver_poll(receiver, &err) == 0);
+  CHECK(grant_issued == 2);
+  iya_gnap_receiver_free(receiver);
+  return 0;
+}
+
+static int test_unauthorized_without_hook(void) {
+  iya_gnap_error err;
+  iya_gnap_receiver* receiver;
+  char base[256];
+  memset(&err, 0, sizeof(err));
+  reset_rec();
+  CHECK(harness_tx_start() == 0);
+  snprintf(base, sizeof(base), "%s", harness_tx_base());
+  wipe(&err);
+  receiver = iya_gnap_receiver_new(base, on_end, NULL, poll_headers, NULL, 60000, &err);
+  CHECK(receiver != NULL);
+  wipe(&err);
+  CHECK(iya_gnap_receiver_start(receiver, &err) == 0);
+  iya_gnap_receiver_stop(receiver);
+  harness_tx_set_valid_token("GNAP another");
+  wipe(&err);
+  CHECK(iya_gnap_receiver_poll(receiver, &err) != 0);
+  CHECK(err.message != NULL && contains(err.message, "401"));
+  wipe(&err);
+  iya_gnap_receiver_free(receiver);
+  return 0;
+}
+
 static int test_c_decide_no_pep(void) {
   iya_gnap_error err;
   iya_gnap_client* client;
@@ -1225,6 +1334,8 @@ int main(int argc, char** argv) {
   else if (strcmp(name, "TestVerifiesASETAndRefusesAnotherKey") == 0) rc = test_set();
   else if (strcmp(name, "TestReadsSubjectForms") == 0) rc = test_subjects();
   else if (strcmp(name, "TestPollsWithTheGNAPTokenAndAcknowledges") == 0) rc = test_poll();
+  else if (strcmp(name, "TestA401GoesToOnUnauthorizedAndThePollSucceedsWithANewGrant") == 0) rc = test_unauthorized();
+  else if (strcmp(name, "TestWithoutOnUnauthorizedA401IsAFailedPoll") == 0) rc = test_unauthorized_without_hook();
   else if (strcmp(name, "TestCDecideWithoutAPepIsUnavailableAnd403") == 0) rc = test_c_decide_no_pep();
   else if (strcmp(name, "TestCDecideGrantDeniesAnEndedGrantWithoutAsking") == 0) rc = test_c_decide_grant();
   else if (strcmp(name, "TestCPepStatusIsEmptyWithoutAPepSection") == 0) rc = test_c_pep_status_empty();

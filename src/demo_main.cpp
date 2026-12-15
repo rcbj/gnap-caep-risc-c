@@ -71,6 +71,11 @@ using iya::gnap::pep_status_json;
 using iya::gnap::read_text_file_ok;
 using iya::gnap::subject_label;
 
+// The demo's cookie names, unique to this repository: browsers do not separate cookies by port, so
+// two demos on one host under generic names (gsid, gpending) overwrote each other's sign-in (#59).
+constexpr const char* kSessionCookie = "gnap_caep_risc_c_sid";
+constexpr const char* kPendingCookie = "gnap_caep_risc_c_pending";
+
 std::string lower_copy(std::string value) {
   for (char& c : value)
     if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
@@ -666,6 +671,14 @@ struct Demo {
     return true;
   }
 
+  // Forgets the application's grant after the transmitter answered it 401, so the next transmitter
+  // call requests a new one.
+  void drop_app_grant() {
+    std::lock_guard<std::mutex> lock(app_mu);
+    if (has_app_grant) std::printf("ssf: the transmitter refused the application's grant (401); requesting a new one\n");
+    has_app_grant = false;
+  }
+
   // Authorization for a transmitter call: the application's own client-only grant, requested
   // once and rotated (or requested again) shortly before it expires. Single-flight under app_mu.
   std::map<std::string, std::string> app_headers(const std::string& method, const std::string& url,
@@ -728,6 +741,9 @@ struct Demo {
           },
           interval);
       created->set_tls(current->tls());
+      // A 401 means the transmitter no longer takes the cached grant (revoked, expired or
+      // finalized): drop it, and the receiver's retry asks app_headers again, which requests a new one.
+      created->set_on_unauthorized([this](const std::string&, const std::string&) { drop_app_grant(); });
 #if IYA_GNAP_HAS_PEP
       created->use_pep(current->pep());
 #endif
@@ -792,13 +808,13 @@ struct Demo {
 
   std::string session_id_of(const Request& req) {
     Json opened;
-    if (!unseal(cookie_value(req, "gsid"), opened)) return "";
+    if (!unseal(cookie_value(req, kSessionCookie), opened)) return "";
     return jstr_key(opened, "id");
   }
 
   bool session_of(const Request& req, Session& out) {
     Json opened;
-    if (!unseal(cookie_value(req, "gsid"), opened)) return false;
+    if (!unseal(cookie_value(req, kSessionCookie), opened)) return false;
     std::string id = jstr_key(opened, "id");
     std::lock_guard<std::mutex> lock(session_mu);
     auto found = sessions.find(id);
@@ -823,7 +839,7 @@ struct Demo {
     std::vector<Header> headers;
     headers.push_back({"Location", "/"});
     headers.push_back({"Cache-Control", "no-store"});
-    headers.push_back({"Set-Cookie", "gsid=" + seal(payload.dump()) + "; Path=/; HttpOnly; Secure; SameSite=Lax"});
+    headers.push_back({"Set-Cookie", std::string(kSessionCookie) + "=" + seal(payload.dump()) + "; Path=/; HttpOnly; Secure; SameSite=Lax"});
     if (!extra.empty()) headers.push_back({"Set-Cookie", extra});
     respond(fd, 303, "See Other", "", "", headers);
   }
@@ -936,7 +952,7 @@ struct Demo {
       std::string secure = finish.rfind("https:", 0) == 0 ? "; Secure" : "";
       std::vector<Header> headers;
       headers.push_back({"Location", started.redirect_url});
-      headers.push_back({"Set-Cookie", "gpending=" + seal(payload.dump()) +
+      headers.push_back({"Set-Cookie", std::string(kPendingCookie) + "=" + seal(payload.dump()) +
                                            "; Path=/callback; Max-Age=600; HttpOnly; SameSite=Lax" + secure});
       headers.push_back({"Cache-Control", "no-store"});
       respond(fd, 302, "Found", "", "", headers);
@@ -947,10 +963,10 @@ struct Demo {
   }
 
   void callback(int fd, const Request& req) {
-    std::string clear = "gpending=; Path=/callback; Max-Age=0; HttpOnly; SameSite=Lax";
+    std::string clear = std::string(kPendingCookie) + "=; Path=/callback; Max-Age=0; HttpOnly; SameSite=Lax";
     std::vector<std::string> ids;
     Json opened;
-    if (unseal(cookie_value(req, "gpending"), opened)) {
+    if (unseal(cookie_value(req, kPendingCookie), opened)) {
       if (const Json* list = opened.get("ids"); list != nullptr && list->type == Type::Array) {
         for (const auto& item : list->arr)
           if (item.type == Type::String) ids.push_back(item.text);
@@ -986,7 +1002,7 @@ struct Demo {
     respond(fd, 303, "See Other", "", "",
             {{"Location", "/"},
              {"Cache-Control", "no-store"},
-             {"Set-Cookie", "gsid=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax"}});
+             {"Set-Cookie", std::string(kSessionCookie) + "=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax"}});
   }
 
   void push(int fd, const Request& req) {
@@ -1245,7 +1261,7 @@ std::string FlowSeed(const std::string& username) {
   }
   Json payload = Json::object();
   payload.set("id", Json::str(local));
-  return "gsid=" + g_flow_demo->seal(payload.dump());
+  return std::string(kSessionCookie) + "=" + g_flow_demo->seal(payload.dump());
 }
 
 iya_demo_flow::Answer FlowCall(const std::string& method, const std::string& target, const std::string& cookie) {

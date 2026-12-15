@@ -567,6 +567,18 @@ int iya_gnap_receiver_on(iya_gnap_receiver* receiver, const char* type, iya_gnap
   });
 }
 
+int iya_gnap_receiver_set_on_unauthorized(iya_gnap_receiver* receiver, iya_gnap_on_unauthorized fn, void* user,
+                                          iya_gnap_error* err) {
+  return guard(err, [&] {
+    if (fn == nullptr) {
+      receiver->receiver->set_on_unauthorized(nullptr);
+      return;
+    }
+    receiver->receiver->set_on_unauthorized(
+        [fn, user](const std::string& method, const std::string& url) { fn(method.c_str(), url.c_str(), user); });
+  });
+}
+
 int iya_gnap_receiver_start(iya_gnap_receiver* receiver, iya_gnap_error* err) {
   return guard(err, [&] { receiver->receiver->start(); });
 }

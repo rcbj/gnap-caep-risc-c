@@ -565,7 +565,7 @@ struct Jar {
     std::string finish = location;
     auto path = finish.find("/callback");
     Reply done = send("GET", finish.substr(path));
-    return done.status == 303 && done.cookies.count("gsid") == 1;
+    return done.status == 303 && done.cookies.count("gnap_caep_risc_c_sid") == 1;
   }
 
   std::string status() { return send("GET", "/live-status").body; }
