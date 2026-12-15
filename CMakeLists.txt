@@ -147,6 +147,8 @@ set(IYA_GNAP_CTESTS
   TestReadsSubjectForms
   TestPollsWithTheGNAPTokenAndAcknowledges
   TestCDecideWithoutAPepIsUnavailableAnd403
+  TestA401GoesToOnUnauthorizedAndThePollSucceedsWithANewGrant
+  TestWithoutOnUnauthorizedA401IsAFailedPoll
   TestCDecideGrantDeniesAnEndedGrantWithoutAsking
   TestCPepStatusIsEmptyWithoutAPepSection
   TestCReceiverOptionsDefaultsAndCreate
@@ -167,6 +169,9 @@ foreach(name ${IYA_GNAP_TRUST_TESTS})
   set_tests_properties(${name} PROPERTIES WORKING_DIRECTORY ${CMAKE_SOURCE_DIR} TIMEOUT 180)
 endforeach()
 add_test(NAME CppSmoke COMMAND gnap_cpp_smoke)
+# scripts/test_admin_transactions.py: the install script's Iya-Transaction-ID on a marked /admin-api
+# call, a fresh one per call, and the fallback without it, against a stubbed HTTP layer (#59).
+add_test(NAME InstallScriptTransactionIds COMMAND python3 -I ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_admin_transactions.py)
 # The signature interop vectors (tests/vectors, made by iya-sts's signer) through verify_compact_jws.
 # What the client signs: every key proof with every algorithm (tests/outbound.cpp);
 # OUTBOUND_ARTIFACTS=<dir> also writes them for the sig-interop-vectors outbound harness.

@@ -189,6 +189,8 @@ class SignalsReceiver {
   using EventFn = std::function<void(const SignalEvent&)>;
   using HeaderFn = std::function<std::map<std::string, std::string>(const std::string& method, const std::string& url,
                                                                     const std::string& body)>;
+  // Told of a 401 from the transmitter, with the call's method and URL (see set_on_unauthorized).
+  using UnauthorizedFn = std::function<void(const std::string& method, const std::string& url)>;
 
   SignalsReceiver(std::string transmitter, EndFn on_end, HeaderFn headers, int poll_interval_ms);
   ~SignalsReceiver();
@@ -208,6 +210,12 @@ class SignalsReceiver {
   void use_pep(iya::pep::Pep* pep);
 #endif
   void set_add_subjects(bool add);
+  // Called when the transmitter answers a call 401: the credential the headers function supplied is
+  // unknown, revoked or expired (iya-sts says so for a GNAP token whose grant was finalized,
+  // STS-GNAP-0541). The application drops what it cached for its headers (a GNAP application its
+  // client-only grant); the receiver then asks the headers function again and sends the same call
+  // once more. Without it a 401 is a failed call, as before. Set it before start().
+  void set_on_unauthorized(UnauthorizedFn fn);
   void set_tls(const TlsOpt& tls);
   // The stream's description, sent when the receiver creates a stream ("" sends none).
   void set_description(const std::string& description);
