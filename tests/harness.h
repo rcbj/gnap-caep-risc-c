@@ -37,6 +37,8 @@ void harness_tx_stop(void);
 const char* harness_tx_base(void);
 void harness_tx_deliver(const char* event_type, const char* sub_json, int other_key, char* jti, unsigned long jti_len);
 int harness_tx_streams(void);
+void harness_tx_set_valid_token(const char* value);
+int harness_tx_polls(void);
 const char* harness_tx_authorization(void);
 int harness_tx_acked_count(void);
 const char* harness_tx_acked_at(int index);

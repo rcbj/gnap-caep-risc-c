@@ -101,6 +101,14 @@ iya_gnap_receiver *iya_gnap_receiver_new(const char *transmitter, iya_gnap_on_en
                                          iya_gnap_error *err);
 int iya_gnap_receiver_on(iya_gnap_receiver *receiver, const char *type, iya_gnap_on_event fn, void *user,
                          iya_gnap_error *err);
+/* Called when the transmitter answers a call 401: the credential the headers function supplied is
+   unknown, revoked or expired (iya-sts: a GNAP token whose grant was finalized, STS-GNAP-0541).
+   Drop what the headers function cached (a GNAP application's client-only grant); the receiver
+   then asks it again and sends the same call once more. Without one a 401 is a failed call. Set
+   it before iya_gnap_receiver_start. fn NULL removes it. */
+typedef void (*iya_gnap_on_unauthorized)(const char *method, const char *url, void *user);
+int iya_gnap_receiver_set_on_unauthorized(iya_gnap_receiver *receiver, iya_gnap_on_unauthorized fn, void *user,
+                                          iya_gnap_error *err);
 int iya_gnap_receiver_start(iya_gnap_receiver *receiver, iya_gnap_error *err);
 void iya_gnap_receiver_stop(iya_gnap_receiver *receiver);
 int iya_gnap_receiver_poll(iya_gnap_receiver *receiver, iya_gnap_error *err);

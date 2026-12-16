@@ -836,6 +836,10 @@ struct Tx {
   int streams = 0;
   std::string authorization;
   std::vector<std::string> authorizations;
+  // The one Authorization value taken; anything else is 401 (a token the transmitter no longer
+  // takes). polls counts the poll requests, answered or refused.
+  std::string valid_token = "GNAP app-token";
+  int polls = 0;
   EVP_PKEY* key = nullptr;
   EVP_PKEY* other = nullptr;
   std::string jwk;
@@ -880,12 +884,15 @@ void drop_locked(Tx* state, const std::string& jti) {
 std::string handle_tx(Tx* state, const std::string& method, const std::string& path, const std::string& headers,
                       const std::string& body) {
   std::string authz = header_get(headers, "authorization");
+  std::string valid;
   {
     std::lock_guard<std::mutex> lock(state->mu);
     state->authorization = authz;
     state->authorizations.push_back(authz);
+    valid = state->valid_token;
+    if (path.rfind("/ssf/poll/", 0) == 0) state->polls++;
   }
-  if (authz != "GNAP app-token" && path != "/.well-known/ssf-configuration" && path.rfind("/jwks", 0) != 0) {
+  if (authz != valid && path != "/.well-known/ssf-configuration" && path.rfind("/jwks", 0) != 0) {
     Json err = Json::object();
     err.set("error", Json::str("invalid_token"));
     return response_of(401, err.dump(), "application/json");
@@ -1229,6 +1236,14 @@ void harness_tx_deliver(const char* event_type, const char* sub_json, int other_
   }
 }
 
+void harness_tx_set_valid_token(const char* value) {
+  std::lock_guard<std::mutex> lock(tx->mu);
+  tx->valid_token = value == nullptr ? "" : value;
+}
+int harness_tx_polls(void) {
+  std::lock_guard<std::mutex> lock(tx->mu);
+  return tx->polls;
+}
 int harness_tx_streams(void) {
   std::lock_guard<std::mutex> lock(tx->mu);
   return tx->streams;
