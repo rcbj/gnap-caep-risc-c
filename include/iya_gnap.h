@@ -24,6 +24,17 @@ typedef struct iya_gnap_error {
   char *message;
 } iya_gnap_error;
 
+/* Opt-in process hardening (docs/token-cache.md); the library never calls it.
+   IYA_GNAP_HARDEN_NO_DUMPS is prctl(PR_SET_DUMPABLE, 0),
+   IYA_GNAP_HARDEN_NO_CORE_FILES is setrlimit(RLIMIT_CORE, 0), and
+   IYA_GNAP_HARDEN_LOCK_KEYS holds every cache key made afterwards in
+   OpenSSL's secure heap (locked, guarded, not dumped). NO_DUMPS is Linux only. 0, or -1 with err naming the step that failed (the others apply). */
+#define IYA_GNAP_HARDEN_NO_DUMPS 1u
+#define IYA_GNAP_HARDEN_NO_CORE_FILES 2u
+#define IYA_GNAP_HARDEN_LOCK_KEYS 4u
+#define IYA_GNAP_HARDEN_ALL 7u
+int iya_gnap_harden_process(unsigned flags, iya_gnap_error *err);
+
 void iya_gnap_free(void *p);
 void iya_gnap_error_clear(iya_gnap_error *err);
 

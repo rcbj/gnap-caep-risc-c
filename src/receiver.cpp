@@ -592,17 +592,34 @@ struct SignalsReceiver::Impl {
   std::vector<std::string> sessions_for(const std::string& event_type, const Json& subject) {
     if (event_type == kVerification || event_type == kStreamUpdated) return {};
     std::lock_guard<std::mutex> lock(mu);
+    // Only CAEP session-revoked narrows to the session a complex subject
+    // names. Every other event is about the account: every session of its
+    // person (or email), and, when the subject names only a session, every
+    // session of the people that session belongs to.
     std::string idp = jstr_key(subject, "idp_session");
-    if (!idp.empty()) {
-      auto found = find_index([&](const Tracked& item) { return item.idp_session == idp; });
-      if (!found.empty() || event_type == kEventSessionRevoked) return found;
-    }
+    if (!idp.empty() && event_type == kEventSessionRevoked)
+      return find_index([&](const Tracked& item) { return item.idp_session == idp; });
     std::string person = jstr_key(subject, "person");
     if (!person.empty()) return find_index([&](const Tracked& item) { return item.person == person; });
     std::string email = jstr_key(subject, "email");
     if (!email.empty()) {
       std::string wanted = lower_copy(email);
       return find_index([&](const Tracked& item) { return item.email == wanted; });
+    }
+    if (!idp.empty()) {
+      std::vector<std::string> people;
+      std::vector<std::string> mails;
+      find_index([&](const Tracked& item) {
+        if (item.idp_session == idp) {
+          if (!item.person.empty()) people.push_back(item.person);
+          else if (!item.email.empty()) mails.push_back(item.email);
+        }
+        return false;
+      });
+      return find_index([&](const Tracked& item) {
+        return item.idp_session == idp || (!item.person.empty() && contains_string(people, item.person)) ||
+               (item.person.empty() && !item.email.empty() && contains_string(mails, item.email));
+      });
     }
     return {};
   }
