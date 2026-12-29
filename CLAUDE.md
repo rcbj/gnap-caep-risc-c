@@ -37,6 +37,7 @@ That command is the suite. The demo image does not run it. Tests use an in-proce
 - `include/iya/gnap.hpp` the C++ classes
 - `include/iya_gnap.h` the C ABI
 - `src/` the only protocol implementation: JSON, HTTP/1.1, key proofs (mtls, httpsig, jwsd, jws), the grant client, one poll stream, and `src/pep.cpp` (the embedded PEP wiring; the engine is FetchContent `iya-pep-c`, not a copy)
+- `src/crypto_table.cpp` the one place a provider is chosen, one row per algorithm: `standard` is libjwt 3.8.0 (MPL-2.0; JWS verification, `src/jose_std.cpp`), `iya` is this library's own OpenSSL 3.5 code (`src/sigalg.cpp`, `src/signer.cpp`) for the post-quantum rows and all signing. The wrapper keeps the policy for both: the key by `kid` from the JWKS, the key rules, the refusals (`none`, HMAC, `crit`), strict base64url, the claim checks. Moving a row is a one-line flip once its `until` release exists and `tests/vectors` pass on it (`tests/crypto_table.cpp`). libjwt is found by pkg-config; `scripts/build-crypto-deps.sh` builds it pinned and checksummed (the Dockerfile runs it). Its first use of each kind of key runs once under `std::call_once` (`warm_once`), so concurrent callers find OpenSSL's caches filled
 - `tests/` C cases, one C++ smoke test, and `tests/pep.cpp`, all linked to the `iya_gnap` library; `tests/sig_vectors.cpp` runs `tests/vectors`
 - `src/demo_main.cpp` the HTTP demo; `demo/gnap.json` the sample configuration (no `pep` section until `configure --pep`)
 - `docs/remote-pep.md` how the embedded PEP is configured and decided

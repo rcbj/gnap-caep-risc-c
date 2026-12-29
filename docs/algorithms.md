@@ -59,6 +59,62 @@ The library signs with the one client key in `privateKey`: a PEM private key (`f
 - The library makes no DPoP proofs, no `private_key_jwt` client assertions and no request objects (GNAP has none).
 - The embedded Remote PEP (`pep` section) signs its own RFC 7523 assertion and DPoP proofs with its own `assertionKey`; that signing is done by [`iya-pep-c`](https://github.com/rcbj/iya-pep-c), not by this library (see [docs/remote-pep.md](docs/remote-pep.md)).
 
+## Which library carries each algorithm
+
+Every algorithm below has one row in `src/crypto_table.cpp`, the only place a provider is chosen. **standard** is a released, widely used library: [libjwt](https://github.com/benmcollins/libjwt) 3.8.0 (MPL-2.0), which verifies JWS (RSA, RSA-PSS, ECDSA and EdDSA). **iya** is this library's own code on OpenSSL 3.5, kept for what no released libjwt carries yet: ML-DSA, SLH-DSA, the composites, the RFC 9864 name `Ed25519`, and every signature the library makes (libjwt 3.8.0 builds the protected header itself and cannot sign an HTTP message signature base, and this library signs headers and bases it builds: `jws`, `jwsd` and `httpsig` key proofs). Moving a row is a one-line change once the release in its last column exists and the vectors in `tests/vectors` pass on it; `crypto_table_tests TestEveryIyaRowNamesWhatItWaitsFor` prints that list.
+
+The rules are this library's whichever provider runs: the key comes from the transmitter's or authorization server's JWKS by `kid`, never from the token; RSA keys of 2048 bits or more; `none` and HMAC are refused before any provider is asked, and so is `crit`; base64url segments are decoded strictly; and claims are checked by this library, never the provider.
+
+| Algorithm | Use | Provider | Library | Moves to the standard library with |
+|---|---|---|---|---|
+| `RS256` | JWS, verified | standard | libjwt 3.8.0 | — |
+| `RS384` | JWS, verified | standard | libjwt 3.8.0 | — |
+| `RS512` | JWS, verified | standard | libjwt 3.8.0 | — |
+| `PS256` | JWS, verified | standard | libjwt 3.8.0 | — |
+| `PS384` | JWS, verified | standard | libjwt 3.8.0 | — |
+| `PS512` | JWS, verified | standard | libjwt 3.8.0 | — |
+| `ES256` | JWS, verified | standard | libjwt 3.8.0 | — |
+| `ES384` | JWS, verified | standard | libjwt 3.8.0 | — |
+| `ES512` | JWS, verified | standard | libjwt 3.8.0 | — |
+| `ES256K` | JWS, verified | standard | libjwt 3.8.0 | — |
+| `EdDSA` | JWS, verified | standard | libjwt 3.8.0 | — |
+| `Ed25519` | JWS, verified | iya | OpenSSL | a libjwt release with the RFC 9864 fully-specified name Ed25519 |
+| `ML-DSA-44` | JWS, verified | iya | OpenSSL | a libjwt release with ML-DSA (RFC 9964) on by default, not behind the experimental WITH_ML_DSA |
+| `ML-DSA-65` | JWS, verified | iya | OpenSSL | a libjwt release with ML-DSA (RFC 9964) on by default, not behind the experimental WITH_ML_DSA |
+| `ML-DSA-87` | JWS, verified | iya | OpenSSL | a libjwt release with ML-DSA (RFC 9964) on by default, not behind the experimental WITH_ML_DSA |
+| `SLH-DSA-SHA2-128s` | JWS, verified | iya | OpenSSL | a libjwt release with SLH-DSA in JOSE (draft-ietf-cose-sphincs-plus) |
+| `SLH-DSA-SHAKE-128s` | JWS, verified | iya | OpenSSL | a libjwt release with SLH-DSA in JOSE (draft-ietf-cose-sphincs-plus) |
+| `ML-DSA-44-ES256` | JWS, verified | iya | OpenSSL | a libjwt release with draft-ietf-jose-pq-composite-sigs |
+| `ML-DSA-65-ES256` | JWS, verified | iya | OpenSSL | a libjwt release with draft-ietf-jose-pq-composite-sigs |
+| `ML-DSA-65-ES384` | JWS, verified | iya | OpenSSL | a libjwt release with draft-ietf-jose-pq-composite-sigs |
+| `ML-DSA-87-ES384` | JWS, verified | iya | OpenSSL | a libjwt release with draft-ietf-jose-pq-composite-sigs |
+| `ML-DSA-44-Ed25519` | JWS, verified | iya | OpenSSL | a libjwt release with draft-ietf-jose-pq-composite-sigs |
+| `ML-DSA-65-Ed25519` | JWS, verified | iya | OpenSSL | a libjwt release with draft-ietf-jose-pq-composite-sigs |
+| `ML-DSA-87-Ed448` | JWS, verified | iya | OpenSSL | a libjwt release with draft-ietf-jose-pq-composite-sigs |
+| `RS256` | JWS, signed | iya | OpenSSL | a libjwt release that signs a JWS signing input the caller builds (3.8.0's jwt_builder writes the protected header and the claims itself, and this library signs headers it builds: DPoP proofs, client assertions, request objects) |
+| `RS384` | JWS, signed | iya | OpenSSL | a libjwt release that signs a JWS signing input the caller builds (3.8.0's jwt_builder writes the protected header and the claims itself, and this library signs headers it builds: DPoP proofs, client assertions, request objects) |
+| `RS512` | JWS, signed | iya | OpenSSL | a libjwt release that signs a JWS signing input the caller builds (3.8.0's jwt_builder writes the protected header and the claims itself, and this library signs headers it builds: DPoP proofs, client assertions, request objects) |
+| `PS256` | JWS, signed | iya | OpenSSL | a libjwt release that signs a JWS signing input the caller builds (3.8.0's jwt_builder writes the protected header and the claims itself, and this library signs headers it builds: DPoP proofs, client assertions, request objects) |
+| `PS384` | JWS, signed | iya | OpenSSL | a libjwt release that signs a JWS signing input the caller builds (3.8.0's jwt_builder writes the protected header and the claims itself, and this library signs headers it builds: DPoP proofs, client assertions, request objects) |
+| `PS512` | JWS, signed | iya | OpenSSL | a libjwt release that signs a JWS signing input the caller builds (3.8.0's jwt_builder writes the protected header and the claims itself, and this library signs headers it builds: DPoP proofs, client assertions, request objects) |
+| `ES256` | JWS, signed | iya | OpenSSL | a libjwt release that signs a JWS signing input the caller builds (3.8.0's jwt_builder writes the protected header and the claims itself, and this library signs headers it builds: DPoP proofs, client assertions, request objects) |
+| `ES384` | JWS, signed | iya | OpenSSL | a libjwt release that signs a JWS signing input the caller builds (3.8.0's jwt_builder writes the protected header and the claims itself, and this library signs headers it builds: DPoP proofs, client assertions, request objects) |
+| `ES512` | JWS, signed | iya | OpenSSL | a libjwt release that signs a JWS signing input the caller builds (3.8.0's jwt_builder writes the protected header and the claims itself, and this library signs headers it builds: DPoP proofs, client assertions, request objects) |
+| `ES256K` | JWS, signed | iya | OpenSSL | a libjwt release that signs a JWS signing input the caller builds (3.8.0's jwt_builder writes the protected header and the claims itself, and this library signs headers it builds: DPoP proofs, client assertions, request objects) |
+| `EdDSA` | JWS, signed | iya | OpenSSL | a libjwt release that signs a JWS signing input the caller builds (3.8.0's jwt_builder writes the protected header and the claims itself, and this library signs headers it builds: DPoP proofs, client assertions, request objects) |
+| `ML-DSA-44` | JWS, signed | iya | OpenSSL | a libjwt release that signs a JWS signing input the caller builds (3.8.0's jwt_builder writes the protected header and the claims itself, and this library signs headers it builds: DPoP proofs, client assertions, request objects) |
+| `ML-DSA-65` | JWS, signed | iya | OpenSSL | a libjwt release that signs a JWS signing input the caller builds (3.8.0's jwt_builder writes the protected header and the claims itself, and this library signs headers it builds: DPoP proofs, client assertions, request objects) |
+| `ML-DSA-87` | JWS, signed | iya | OpenSSL | a libjwt release that signs a JWS signing input the caller builds (3.8.0's jwt_builder writes the protected header and the claims itself, and this library signs headers it builds: DPoP proofs, client assertions, request objects) |
+| `SLH-DSA-SHA2-128s` | JWS, signed | iya | OpenSSL | a libjwt release that signs a JWS signing input the caller builds (3.8.0's jwt_builder writes the protected header and the claims itself, and this library signs headers it builds: DPoP proofs, client assertions, request objects) |
+| `SLH-DSA-SHAKE-128s` | JWS, signed | iya | OpenSSL | a libjwt release that signs a JWS signing input the caller builds (3.8.0's jwt_builder writes the protected header and the claims itself, and this library signs headers it builds: DPoP proofs, client assertions, request objects) |
+| `ML-DSA-44-ES256` | JWS, signed | iya | OpenSSL | a libjwt release that signs a JWS signing input the caller builds (3.8.0's jwt_builder writes the protected header and the claims itself, and this library signs headers it builds: DPoP proofs, client assertions, request objects) |
+| `ML-DSA-65-ES256` | JWS, signed | iya | OpenSSL | a libjwt release that signs a JWS signing input the caller builds (3.8.0's jwt_builder writes the protected header and the claims itself, and this library signs headers it builds: DPoP proofs, client assertions, request objects) |
+| `ML-DSA-65-ES384` | JWS, signed | iya | OpenSSL | a libjwt release that signs a JWS signing input the caller builds (3.8.0's jwt_builder writes the protected header and the claims itself, and this library signs headers it builds: DPoP proofs, client assertions, request objects) |
+| `ML-DSA-87-ES384` | JWS, signed | iya | OpenSSL | a libjwt release that signs a JWS signing input the caller builds (3.8.0's jwt_builder writes the protected header and the claims itself, and this library signs headers it builds: DPoP proofs, client assertions, request objects) |
+| `ML-DSA-44-Ed25519` | JWS, signed | iya | OpenSSL | a libjwt release that signs a JWS signing input the caller builds (3.8.0's jwt_builder writes the protected header and the claims itself, and this library signs headers it builds: DPoP proofs, client assertions, request objects) |
+| `ML-DSA-65-Ed25519` | JWS, signed | iya | OpenSSL | a libjwt release that signs a JWS signing input the caller builds (3.8.0's jwt_builder writes the protected header and the claims itself, and this library signs headers it builds: DPoP proofs, client assertions, request objects) |
+| `ML-DSA-87-Ed448` | JWS, signed | iya | OpenSSL | a libjwt release that signs a JWS signing input the caller builds (3.8.0's jwt_builder writes the protected header and the claims itself, and this library signs headers it builds: DPoP proofs, client assertions, request objects) |
+
 ## Encryption algorithms
 
 This library performs no encryption or decryption: GNAP and the Shared Signals stream carry signed JSON only, and a JWE (five-part token) is refused as "not a compact JWS". TLS (1.2 or later, through OpenSSL in `src/http.cpp`) is the transport's, not a library feature.

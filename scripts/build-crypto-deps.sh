@@ -1,0 +1,39 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 Iya CyberSecurity Solutions, LLC
+# SPDX-License-Identifier: MIT
+#
+# Builds the standard cryptography library this library uses
+# (src/crypto_table.cpp) into a prefix, from its release archive, checked
+# against a SHA-256 sum before anything is unpacked:
+#
+#   libjwt 3.8.0 (MPL-2.0)  JWS and JWE
+#
+#   sh scripts/build-crypto-deps.sh [prefix]     (default /usr/local)
+#
+# then let CMake find it: PKG_CONFIG_PATH=<prefix>/lib/pkgconfig. The
+# Dockerfile runs this script; a distribution that packages libjwt >= 3.8.0
+# needs nothing from it. It needs a C compiler, cmake, make, pkg-config,
+# curl, xz, and the OpenSSL (>= 3.5) and jansson development files.
+#
+# The sum is the one GitHub publishes for the v3.8.0 release asset.
+set -eu
+PREFIX="${1:-/usr/local}"
+LIBJWT_VERSION=3.8.0
+LIBJWT_SHA256=47997a95451017efc17fe7ae1b348fc1afda125eb228bbb6d1c2ee8248ec8c28
+JOBS="${JOBS:-$(nproc 2>/dev/null || echo 2)}"
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+cd "$WORK"
+curl -fsSLo libjwt.tar.xz "https://github.com/benmcollins/libjwt/releases/download/v${LIBJWT_VERSION}/libjwt-${LIBJWT_VERSION}.tar.xz"
+echo "${LIBJWT_SHA256}  libjwt.tar.xz" | sha256sum -c -
+mkdir libjwt
+tar -xJf libjwt.tar.xz -C libjwt --strip-components=1
+# libjwt's own ML-DSA support is experimental and stays off: ML-DSA is this
+# library's own code until it is not (src/crypto_table.cpp).
+cmake -S libjwt -B libjwt/build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$PREFIX" \
+  -DWITH_OPENSSL=ON -DWITH_GNUTLS=OFF -DWITH_MBEDTLS=OFF -DWITH_LIBCURL=OFF -DWITH_TESTS=OFF -DWITH_ML_DSA=OFF \
+  -DCMAKE_POSITION_INDEPENDENT_CODE=ON
+cmake --build libjwt/build -j "$JOBS"
+cmake --install libjwt/build
+if command -v ldconfig >/dev/null 2>&1 && [ "$(id -u)" = 0 ]; then ldconfig; fi
+PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" pkg-config --atleast-version="$LIBJWT_VERSION" libjwt

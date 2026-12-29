@@ -2,10 +2,18 @@
 # suite built with ThreadSanitizer (tests/tsan.sh). TSAN=required (CI) fails
 # the build where TSan cannot run; the default skips it out loud.
 # The demo image below does not run it.
-FROM debian:trixie AS test
+FROM debian:trixie AS deps
+RUN apt-get update && apt-get install -y --no-install-recommends build-essential cmake pkg-config libssl-dev libjansson-dev ca-certificates curl xz-utils && rm -rf /var/lib/apt/lists/*
+# libjwt 3.8.0, the standard JOSE library (src/crypto_table.cpp), built from its
+# release archive checked against a pinned SHA-256 sum (trixie packages 1.17).
+# The script is the one a consumer without such a package runs too.
+COPY scripts/build-crypto-deps.sh /tmp/build-crypto-deps.sh
+RUN sh /tmp/build-crypto-deps.sh /usr/local && rm /tmp/build-crypto-deps.sh
+
+FROM deps AS test
 ARG TSAN=auto
 # python3 and openssl run scripts/trust_chain.py in tests/trust.cpp.
-RUN apt-get update && apt-get install -y --no-install-recommends build-essential cmake pkg-config libssl-dev ca-certificates git python3 openssl && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends build-essential cmake pkg-config libssl-dev libjansson-dev ca-certificates git python3 openssl && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 # Only what the build and the suite read, so a new trust chain in demo/ does not
 # rebuild or retest anything.
@@ -34,8 +42,8 @@ RUN cmake -S . -B /tmp/build-tsan -DIYA_GNAP_PEP=ON -DCMAKE_BUILD_TYPE=Debug \
     && cmake --build /tmp/build-tsan -j \
     && TSAN=$TSAN sh tests/tsan.sh /tmp/build-tsan
 
-FROM debian:trixie AS build
-RUN apt-get update && apt-get install -y --no-install-recommends build-essential cmake pkg-config libssl-dev ca-certificates git && rm -rf /var/lib/apt/lists/*
+FROM deps AS build
+RUN apt-get update && apt-get install -y --no-install-recommends build-essential cmake pkg-config libssl-dev libjansson-dev ca-certificates git && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY CMakeLists.txt VERSION ./
 COPY cmake cmake
@@ -45,7 +53,9 @@ COPY tests tests
 RUN cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DIYA_GNAP_PEP=ON && cmake --build build --target gnap-demo
 
 FROM debian:trixie-slim
-RUN apt-get update && apt-get install -y --no-install-recommends python3 ca-certificates && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends python3 ca-certificates libssl3 libjansson4 && rm -rf /var/lib/apt/lists/*
+COPY --from=deps /usr/local/lib/libjwt.so* /usr/local/lib/
+RUN ldconfig
 WORKDIR /app
 COPY --from=build /src/build/gnap-demo /app/gnap-demo
 COPY scripts scripts

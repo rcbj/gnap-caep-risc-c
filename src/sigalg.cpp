@@ -3,6 +3,9 @@
 
 #include "sigalg.hpp"
 
+#include "crypto_table.hpp"
+#include "jose_std.hpp"
+
 #include <openssl/bn.h>
 #include <openssl/core_names.h>
 #include <openssl/crypto.h>
@@ -74,34 +77,6 @@ void require_pq(const std::string& alg) {
   }
 }
 
-// RSA
-
-Pkey rsa_key(const Jwk& jwk) {
-  Bytes n;
-  Bytes e;
-  if (!b64url(jwk.n, n) || !b64url(jwk.e, e) || n.empty() || e.empty()) return nullptr;
-  BIGNUM* bn = BN_bin2bn(n.data(), static_cast<int>(n.size()), nullptr);
-  BIGNUM* be = BN_bin2bn(e.data(), static_cast<int>(e.size()), nullptr);
-  EVP_PKEY* key = nullptr;
-  if (bn && be && BN_is_odd(be) && !BN_is_one(be) && BN_num_bits(bn) >= 2048) {
-    OSSL_PARAM_BLD* bld = OSSL_PARAM_BLD_new();
-    OSSL_PARAM* params = nullptr;
-    if (bld && OSSL_PARAM_BLD_push_BN(bld, OSSL_PKEY_PARAM_RSA_N, bn) == 1 &&
-        OSSL_PARAM_BLD_push_BN(bld, OSSL_PKEY_PARAM_RSA_E, be) == 1) {
-      params = OSSL_PARAM_BLD_to_param(bld);
-    }
-    std::unique_ptr<EVP_PKEY_CTX, PkeyCtxFree> ctx(EVP_PKEY_CTX_new_from_name(nullptr, "RSA", nullptr));
-    if (params && ctx && EVP_PKEY_fromdata_init(ctx.get()) == 1) {
-      if (EVP_PKEY_fromdata(ctx.get(), &key, EVP_PKEY_PUBLIC_KEY, params) != 1) key = nullptr;
-    }
-    OSSL_PARAM_free(params);
-    OSSL_PARAM_BLD_free(bld);
-  }
-  BN_free(bn);
-  BN_free(be);
-  return Pkey(key);
-}
-
 bool digest_verify(EVP_PKEY* key, const EVP_MD* md, int rsa_padding, const unsigned char* data, size_t len,
                    const unsigned char* sig, size_t sig_len) {
   std::unique_ptr<EVP_MD_CTX, MdCtxFree> ctx(EVP_MD_CTX_new());
@@ -164,19 +139,6 @@ void require_curve(const Curve& curve, const std::string& alg) {
   EC_GROUP* group = nid == NID_undef ? nullptr : EC_GROUP_new_by_curve_name(nid);
   if (!group) throw Unavailable(alg + " needs the " + curve.jose + " curve, which this OpenSSL (" + openssl_runtime() + ") does not have");
   EC_GROUP_free(group);
-}
-
-Pkey ec_key(const Curve& curve, const Jwk& jwk) {
-  Bytes x;
-  Bytes y;
-  if (!b64url(jwk.x, x) || !b64url(jwk.y, y)) return nullptr;
-  if (x.size() != static_cast<size_t>(curve.field) || y.size() != static_cast<size_t>(curve.field)) return nullptr;
-  Bytes point;
-  point.reserve(1 + x.size() + y.size());
-  point.push_back(0x04);
-  point.insert(point.end(), x.begin(), x.end());
-  point.insert(point.end(), y.begin(), y.end());
-  return ec_point_key(curve, point);
 }
 
 // r || s, each `field` octets, as a DER Ecdsa-Sig-Value.
@@ -404,12 +366,6 @@ const char* ec_crv_for(const std::string& alg) {
   return nullptr;
 }
 
-const EVP_MD* ec_md(const std::string& alg) {
-  if (alg == "ES384") return EVP_sha384();
-  if (alg == "ES512") return EVP_sha512();
-  return EVP_sha256();
-}
-
 std::string join(const std::vector<std::string>& list) {
   std::string out;
   for (size_t i = 0; i < list.size(); i++) {
@@ -417,6 +373,39 @@ std::string join(const std::vector<std::string>& list) {
     out += list[i];
   }
   return out;
+}
+
+// This library's key rules for a JWK handed to the standard library, the ones
+// its own key import held before: RSA of 2048 bits or more with an odd public
+// exponent other than 1, EC coordinates of the curve's length, OKP keys of
+// the curve's length, every member canonical base64url. The curve check of
+// the point is the standard library's import.
+bool jwk_meets_rules(const Jwk& key) {
+  Bytes a;
+  Bytes b;
+  if (key.kty == "RSA") {
+    if (!b64url(key.n, a) || !b64url(key.e, b) || a.empty() || b.empty()) return false;
+    size_t lead = 0;
+    while (lead < a.size() && a[lead] == 0) lead++;
+    if (lead == a.size()) return false;
+    size_t bits = (a.size() - lead - 1) * 8;
+    for (unsigned char top = a[lead]; top; top >>= 1) bits++;
+    bool e_one = true;
+    for (size_t i = 0; i + 1 < b.size(); i++)
+      if (b[i] != 0) e_one = false;
+    if (b.back() != 1) e_one = false;
+    return bits >= 2048 && (b.back() & 1) == 1 && !e_one;
+  }
+  if (key.kty == "EC") {
+    const Curve* curve = curve_named(key.crv);
+    if (!curve || !b64url(key.x, a) || !b64url(key.y, b)) return false;
+    return a.size() == static_cast<size_t>(curve->field) && b.size() == static_cast<size_t>(curve->field);
+  }
+  if (key.kty == "OKP") {
+    if (!b64url(key.x, a)) return false;
+    return (key.crv == "Ed25519" && a.size() == 32) || (key.crv == "Ed448" && a.size() == 57);
+  }
+  return false;
 }
 
 }  // namespace
@@ -459,26 +448,22 @@ bool jwk_applies(const std::string& alg, const std::string& kid, const Jwk& key)
 bool verify_jws(const std::string& alg, const Jwk& key, const std::string& signing_input, const unsigned char* sig,
                 size_t sig_len) {
   if (!jwk_applies(alg, "", key) || sig == nullptr) return false;
+  jose_std::init();
+  // The provider is the algorithm table's (src/crypto_table.cpp). The checks
+  // above, and the caller's (the key from the JWKS by kid, the refusals), are
+  // the same for both.
+  if (crypto::is_standard(crypto::Family::JwsVerify, alg)) {
+    if (alg == "ES256K") require_curve(*curve_named("secp256k1"), alg);
+    if (!jwk_meets_rules(key)) return false;
+    return jose_std::verify(alg, key, signing_input, sig, sig_len);
+  }
   const auto* data = reinterpret_cast<const unsigned char*>(signing_input.data());
   size_t len = signing_input.size();
-  if (const EVP_MD* md = rsa_md(alg)) {
-    Pkey pub = rsa_key(key);
-    if (!pub) return false;
-    int padding = alg[0] == 'P' ? RSA_PKCS1_PSS_PADDING : RSA_PKCS1_PADDING;
-    return digest_verify(pub.get(), md, padding, data, len, sig, sig_len);
-  }
-  if (const char* crv = ec_crv_for(alg)) {
-    const Curve* curve = curve_named(crv);
-    if (alg == "ES256K") require_curve(*curve, alg);
-    Pkey pub = ec_key(*curve, key);
-    if (!pub) return false;
-    // JWS ECDSA is r || s only (RFC 7518 section 3.4), never DER.
-    return ecdsa_verify(pub.get(), ec_md(alg), curve->field, false, data, len, sig, sig_len);
-  }
-  if (alg == "EdDSA" || alg == "Ed25519") {
+  if (alg == "Ed25519") {
+    // RFC 9864's fully-specified name, which libjwt does not read.
     Bytes x;
     if (!b64url(key.x, x)) return false;
-    Pkey pub = ed_key(key.crv, x);  // the key's crv decides the curve (RFC 8037)
+    Pkey pub = ed_key(key.crv, x);
     if (!pub) return false;
     return eddsa_verify(pub.get(), data, len, sig, sig_len);
   }

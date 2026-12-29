@@ -8,7 +8,7 @@ The protocol is implemented once, in C++. `iya::gnap::Client` and `iya::gnap::Si
 
 ## Signature and encryption algorithms
 
-What this library verifies, what it signs, and what it encrypts or decrypts is in [Signature and encryption algorithms](docs/algorithms.md).
+What this library verifies, what it signs, and what it encrypts or decrypts is in [Signature and encryption algorithms](docs/algorithms.md). [Which library carries each algorithm](docs/algorithms.md#which-library-carries-each-algorithm) lists the provider of each: [libjwt](https://github.com/benmcollins/libjwt) 3.8.0 (MPL-2.0) verifies JWS, and this library's own code on OpenSSL 3.5 carries the post-quantum rows and every signature it makes. libjwt is found through pkg-config; where the system does not package 3.8.0 or later, `scripts/build-crypto-deps.sh <prefix>` builds it from its release archive, pinned and checksummed, as the Docker image does, and `PKG_CONFIG_PATH=<prefix>/lib/pkgconfig` lets CMake and Conan find it.
 
 ## Build and tests
 
