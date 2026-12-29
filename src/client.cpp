@@ -655,8 +655,8 @@ Pending remember_pending(Client::Impl& impl, const Json& answer, const std::stri
   }
   Cont cont = continuation_of(impl.config, *answer.get("continue"), "continue");
   Pending pending;
-  // The id the application keeps (in a cookie, say) is its own random value,
-  // never the client nonce the interaction hash is made from.
+  // The id the application keeps (in a cookie, say) is a random value of the
+  // client's own, sent to nobody.
   pending.id = b64url_encode(random_bytes(32));
   pending.client_nonce = client_nonce;
   pending.server_nonce = finish->text;
@@ -685,42 +685,63 @@ Pending remember_pending(Client::Impl& impl, const Json& answer, const std::stri
   return pending;
 }
 
-// Finds the grant in progress this finish belongs to and spends it, in ONE critical section:
-// the used-hash check, the match, the removal and the mark-used. Two threads finishing the same
-// interaction (a double-clicked link, a replayed redirect, a push racing the redirect) cannot both
-// pass the match, so one interaction finish gives exactly one grant.
+// Finds the grant in progress this finish belongs to and spends it. The entries are copied
+// out under the lock and opened outside it, so a finish (a push carries no allow list, and
+// anyone can send one) never holds the client's lock while it decrypts. The spend is then
+// ONE critical section: the used-hash check, the entry still being there unchanged, the
+// removal and the mark-used. Two threads finishing the same interaction (a double-clicked
+// link, a replayed redirect, a push racing the redirect) cannot both spend it, so one
+// interaction finish gives exactly one grant.
 Pending take_pending(Client::Impl& impl, const std::string& digest, const std::string& interact_ref,
                      const std::vector<std::string>& allowed, bool use_allow) {
   std::string used_key = impl.index_of("gnap-finish", digest);
   std::vector<std::string> allowed_keys;
   for (const auto& id : allowed) allowed_keys.push_back(impl.index_of(kPendingNs, id));
-  std::lock_guard<std::mutex> lock(impl.mu);
-  for (const auto& used : impl.used)
-    if (timing_equal(used, used_key)) throw Error("validation", "this interaction finish was already used");
-  double now = now_ms();
-  for (auto it = impl.pending.begin(); it != impl.pending.end(); ++it) {
-    if (use_allow && !contains_string(allowed_keys, it->id_key)) continue;
+  std::vector<HeldPending> candidates;
+  {
+    std::lock_guard<std::mutex> lock(impl.mu);
+    for (const auto& used : impl.used)
+      if (timing_equal(used, used_key)) throw Error("validation", "this interaction finish was already used");
+    for (const auto& item : impl.pending)
+      if (!use_allow || contains_string(allowed_keys, item.id_key)) candidates.push_back(item);
+  }
+  Pending match;
+  const HeldPending* matched = nullptr;
+  for (const auto& item : candidates) {
     std::string plain;
     Pending candidate;
-    bool opened = tokencache::Open(impl.key, kPendingNs, it->id_key, it->sealed, plain) &&
+    bool opened = tokencache::Open(impl.key, kPendingNs, item.id_key, item.sealed, plain) &&
                   pending_from_plain(plain, candidate);
     tokencache::Wipe(plain);
     if (!opened) continue;
     std::string expected =
         interaction_hash(candidate.client_nonce, candidate.server_nonce, interact_ref, impl.config.grant_endpoint);
     if (!timing_equal(digest, expected)) continue;
-    if (now - it->created_at > impl.config.transaction_ttl_sec * 1000) {
+    match = std::move(candidate);
+    matched = &item;
+    break;
+  }
+  if (matched == nullptr) {
+    if (use_allow) throw Error("validation", "this finish is not a sign-in this browser started");
+    throw Error("validation", "the interaction hash matches no grant in progress");
+  }
+  std::lock_guard<std::mutex> lock(impl.mu);
+  for (const auto& used : impl.used)
+    if (timing_equal(used, used_key)) throw Error("validation", "this interaction finish was already used");
+  for (auto it = impl.pending.begin(); it != impl.pending.end(); ++it) {
+    if (!timing_equal(it->id_key, matched->id_key) || !timing_equal(it->sealed, matched->sealed)) continue;
+    if (now_ms() - it->created_at > impl.config.transaction_ttl_sec * 1000) {
       impl.pending.erase(it);
       throw Error("validation", "the approval took too long; start again");
     }
-    candidate.created_at = it->created_at;
+    match.created_at = it->created_at;
     impl.pending.erase(it);
     impl.used.push_back(used_key);
     if (impl.used.size() > 1000) impl.used.erase(impl.used.begin());
-    return candidate;
+    return match;
   }
-  if (use_allow) throw Error("validation", "this finish is not a sign-in this browser started");
-  throw Error("validation", "the interaction hash matches no grant in progress");
+  // Spent by another finish between the look and the spend.
+  throw Error("validation", "this interaction finish was already used");
 }
 
 Finished finish_pending(Client::Impl& impl, const Pending& pending, const std::string& interact_ref) {

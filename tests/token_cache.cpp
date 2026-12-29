@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: MIT
 //
 // The client's own cache of grants in progress (docs/token-cache.md): sealed
-// entries, ids and finish hashes kept as HMACs, a pending id that is not the
-// client nonce, redaction, and the opt-in hardening; concurrency with threads
+// entries, ids and finish hashes kept as HMACs, a random pending id, push
+// finishes over sealed entries, redaction, and the opt-in hardening;
+// concurrency with threads
 // released together over many rounds. ctest runs each case by name (tc_*);
 // the Docker test stage runs them again under ThreadSanitizer.
 
@@ -136,12 +137,11 @@ Started start_sign_in(iya::gnap::Client& client, const std::string& who) {
 
 namespace tc = iya::gnap::tokencache;
 
-std::string nonce_in(const std::string& body) {
-  auto at = body.find("\"nonce\"");
+std::string query_value(const std::string& query, const std::string& name) {
+  auto at = query.find(name + "=");
   if (at == std::string::npos) return {};
-  auto open = body.find('"', body.find(':', at) + 1);
-  auto close = body.find('"', open + 1);
-  return body.substr(open + 1, close - open - 1);
+  std::string value = query.substr(at + name.size() + 1);
+  return value.substr(0, value.find('&'));
 }
 
 int tc_envelope() {
@@ -163,17 +163,19 @@ int tc_envelope() {
   return g_failures;
 }
 
-// The pending id is the client's own random value, not the nonce the hash
-// is made from; the finish still works for that id only, and once.
-int tc_pending_id_is_not_the_nonce() {
+// The pending id is a random value of the client's own: never sent to the
+// authorization server, different every time; the finish works for that id
+// only, and once.
+int tc_pending_id_is_random() {
   harness_auth_start();
   auto client = open_client();
+  std::string last;
   for (int round = 0; round < 5; round++) {
     Started s = start_sign_in(client, "ada");
-    std::string nonce = nonce_in(harness_last_post_gnap_body());
-    CHECK(!nonce.empty());
-    CHECK(s.pending != nonce);
+    CHECK(harness_last_post_gnap_body().find(s.pending) == std::string::npos);
     CHECK(s.pending.size() >= 40);
+    CHECK(s.pending != last);
+    last = s.pending;
     bool refused = false;
     try {
       client.finish_redirect(s.query, {"not-" + s.pending});
@@ -188,6 +190,46 @@ int tc_pending_id_is_not_the_nonce() {
       client.finish_redirect(s.query, {s.pending});
     } catch (const iya::gnap::Error& e) {
       refused = std::string(e.what()).find(s.pending) == std::string::npos;
+    }
+    CHECK(refused);
+  }
+  return g_failures;
+}
+
+// Push finishes over sealed entries: each finds its own grant in progress,
+// once; a wrong hash and a second push are refused; eight pushes at once,
+// round after round, each give their own grant.
+int tc_push_finish_sealed() {
+  harness_auth_start();
+  auto client = open_client();
+  for (int round = 0; round < 5; round++) {
+    std::vector<Started> started(8);
+    for (int i = 0; i < 8; i++) started[i] = start_sign_in(client, "push-" + std::to_string(i));
+    auto push = [&](int i, const std::string& hash) {
+      return client.finish_push_json("{\"hash\":\"" + hash + "\",\"interact_ref\":\"" +
+                                     query_value(started[i].query, "interact_ref") + "\"}");
+    };
+    bool refused = false;
+    try {
+      push(0, query_value(started[1].query, "hash"));
+    } catch (const iya::gnap::Error&) {
+      refused = true;
+    }
+    CHECK(refused);
+    std::atomic<int> granted{0};
+    together(8, [&](int i) {
+      try {
+        auto done = push(i, query_value(started[i].query, "hash"));
+        if (!done.grant.access_token.empty()) granted++;
+      } catch (const iya::gnap::Error&) {
+      }
+    });
+    CHECK(granted == 8);
+    refused = false;
+    try {
+      push(0, query_value(started[0].query, "hash"));
+    } catch (const iya::gnap::Error&) {
+      refused = true;
     }
     CHECK(refused);
   }
@@ -220,7 +262,7 @@ int tc_redaction() {
   out << done.grant << done << key << tls << result;
   std::string text = out.str();
   for (const std::string& secret : {done.grant.access_token, done.grant.manage_token, done.grant.continuation_token,
-                                    key.private_key_pem, s.pending})
+                                    done.grant.continuation_uri, done.grant.manage_uri, key.private_key_pem, s.pending})
     CHECK(secret.empty() || text.find(secret) == std::string::npos);
   CHECK(text.find("<redacted>") != std::string::npos);
   return g_failures;
@@ -274,7 +316,8 @@ int main(int argc, char** argv) {
   std::string name = argv[1];
   std::map<std::string, std::function<int()>> cases = {
       {"tc_envelope", tc_envelope},
-      {"tc_pending_id_is_not_the_nonce", tc_pending_id_is_not_the_nonce},
+      {"tc_pending_id_is_random", tc_pending_id_is_random},
+      {"tc_push_finish_sealed", tc_push_finish_sealed},
       {"tc_revoked_is_remembered", tc_revoked_is_remembered},
       {"tc_redaction", tc_redaction},
       {"tc_hardening", tc_hardening},

@@ -18,8 +18,8 @@ const char* hidden(const std::string& value) { return value.empty() ? "<none>" :
 
 std::ostream& operator<<(std::ostream& out, const Grant& g) {
   return out << "Grant{access_token=" << hidden(g.access_token) << ", bearer=" << (g.bearer ? "true" : "false")
-             << ", manage_uri=" << g.manage_uri << ", manage_token=" << hidden(g.manage_token)
-             << ", continuation_uri=" << g.continuation_uri << ", continuation_token=" << hidden(g.continuation_token)
+             << ", manage_uri=" << hidden(g.manage_uri) << ", manage_token=" << hidden(g.manage_token)
+             << ", continuation_uri=" << hidden(g.continuation_uri) << ", continuation_token=" << hidden(g.continuation_token)
              << ", subject=" << g.subject.sub << ", grant_id=" << g.grant_id << "}";
 }
 

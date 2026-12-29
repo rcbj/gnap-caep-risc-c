@@ -226,7 +226,8 @@ endforeach()
 add_executable(gnap_token_cache_tests tests/token_cache.cpp tests/harness.cpp)
 target_include_directories(gnap_token_cache_tests PRIVATE tests src include)
 target_link_libraries(gnap_token_cache_tests PRIVATE iya_gnap Threads::Threads)
-foreach(name tc_envelope tc_pending_id_is_not_the_nonce tc_revoked_is_remembered tc_redaction tc_hardening
+foreach(name tc_envelope tc_pending_id_is_random
+  tc_push_finish_sealed tc_revoked_is_remembered tc_redaction tc_hardening
         tc_concurrency_sealed_pending)
   add_test(NAME ${name} COMMAND gnap_token_cache_tests ${name})
   set_tests_properties(${name} PROPERTIES TIMEOUT 120)
