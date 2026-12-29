@@ -728,3 +728,7 @@ int iya_gnap_pep_status(const iya_gnap_client* client, char** json_out, iya_gnap
 int iya_gnap_has_pep(void) { return IYA_GNAP_HAS_PEP ? 1 : 0; }
 
 void iya_gnap_string_free(char* value) { std::free(value); }
+
+extern "C" int iya_gnap_harden_process(unsigned flags, iya_gnap_error* err) {
+  return guard(err, [&] { iya::gnap::harden_process(flags); });
+}
