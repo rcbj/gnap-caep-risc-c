@@ -26,13 +26,13 @@ set -eu
 PREFIX="${1:-/usr/local}"
 LIBJWT_VERSION=3.8.0
 LIBJWT_SHA256=47997a95451017efc17fe7ae1b348fc1afda125eb228bbb6d1c2ee8248ec8c28
-JOBS="${JOBS:-$(nproc 2>/dev/null || echo 2)}"
+JOBS="${JOBS:-$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2)}"
+# sha256sum on Linux, shasum on macOS; both read the same check line.
+if command -v sha256sum >/dev/null 2>&1; then SHA256SUM="sha256sum"; else SHA256SUM="shasum -a 256"; fi
 OPENSSL_CMAKE=""
-OPENSSL_CONFIGURE="--with-openssl"
 if [ -n "${OPENSSL_PREFIX:-}" ]; then
   [ -d "$OPENSSL_PREFIX/include/openssl" ] || { echo "build-crypto-deps.sh: no OpenSSL headers in $OPENSSL_PREFIX" >&2; exit 1; }
   OPENSSL_CMAKE="-DOPENSSL_ROOT_DIR=$OPENSSL_PREFIX"
-  OPENSSL_CONFIGURE="--with-openssl=$OPENSSL_PREFIX"
   PKG_CONFIG_PATH="$OPENSSL_PREFIX/lib/pkgconfig:$OPENSSL_PREFIX/lib64/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
   export PKG_CONFIG_PATH
 fi
@@ -40,7 +40,7 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 cd "$WORK"
 curl -fsSLo libjwt.tar.xz "https://github.com/benmcollins/libjwt/releases/download/v${LIBJWT_VERSION}/libjwt-${LIBJWT_VERSION}.tar.xz"
-echo "${LIBJWT_SHA256}  libjwt.tar.xz" | sha256sum -c -
+echo "${LIBJWT_SHA256}  libjwt.tar.xz" | $SHA256SUM -c -
 mkdir libjwt
 tar -xJf libjwt.tar.xz -C libjwt --strip-components=1
 # libjwt's own ML-DSA support is experimental and stays off: ML-DSA is this

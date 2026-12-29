@@ -23,8 +23,12 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
-      - run: brew install openssl@3
+      - run: brew install openssl@3 jansson pkg-config
+      # libjwt 3.8.0, the release src/crypto_table.cpp names, built against
+      # the same OpenSSL the library links.
+      - run: OPENSSL_PREFIX="$(brew --prefix openssl@3)" sh scripts/build-crypto-deps.sh "$HOME/crypto-deps"
       - run: >-
+          PKG_CONFIG_PATH="$HOME/crypto-deps/lib/pkgconfig"
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
           -DOPENSSL_ROOT_DIR="$(brew --prefix openssl@3)"
           -DIYA_GNAP_PEP=OFF -DIYA_GNAP_BUILD_TESTS=OFF -DIYA_GNAP_BUILD_PROGRAMS=OFF
