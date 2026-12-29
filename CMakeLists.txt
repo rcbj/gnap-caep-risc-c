@@ -64,6 +64,8 @@ add_library(iya_gnap
   src/config.cpp
   src/subject.cpp
   src/client.cpp
+  src/token_cache.cpp
+  src/token_safety.cpp
   src/receiver.cpp
   src/pep.cpp
   src/c_api.cpp)
@@ -220,6 +222,15 @@ foreach(name ${IYA_GNAP_CONCURRENCY_TESTS})
   set_tests_properties(${name} PROPERTIES TIMEOUT 180)
 endforeach()
 # The demo, started as its own process against the stubs, with several cookie jars.
+# The client's cache of grants in progress (tests/token_cache.cpp, docs/token-cache.md).
+add_executable(gnap_token_cache_tests tests/token_cache.cpp tests/harness.cpp)
+target_include_directories(gnap_token_cache_tests PRIVATE tests src include)
+target_link_libraries(gnap_token_cache_tests PRIVATE iya_gnap Threads::Threads)
+foreach(name tc_envelope tc_pending_id_is_not_the_nonce tc_revoked_is_remembered tc_redaction tc_hardening
+        tc_concurrency_sealed_pending)
+  add_test(NAME ${name} COMMAND gnap_token_cache_tests ${name})
+  set_tests_properties(${name} PROPERTIES TIMEOUT 120)
+endforeach()
 add_test(NAME concurrency_demo_many_browsers COMMAND gnap_concurrency_tests concurrency_demo_many_browsers $<TARGET_FILE:gnap-demo>)
 set_tests_properties(concurrency_demo_many_browsers PROPERTIES TIMEOUT 180)
 if(IYA_GNAP_PEP)

@@ -9,6 +9,7 @@
 #include "util.hpp"
 
 #include "codec.hpp"
+#include "token_cache.hpp"
 
 #include <cmath>
 #include <condition_variable>
@@ -39,6 +40,58 @@ struct Pending {
   double created_at = 0;
   std::string expected_sub;
 };
+
+// A grant in progress as the client keeps it (docs/token-cache.md): the
+// HMAC of its id, when it started, and everything secret about it (the
+// nonces, the continuation URI and token, the expected subject) as an
+// AES-256-GCM envelope under the client's own random key.
+struct HeldPending {
+  std::string id_key;
+  double created_at = 0;
+  std::string sealed;
+};
+
+const char* const kPendingNs = "gnap-pending";
+
+// Pending's secret members, NUL-separated (none of them can hold a NUL).
+std::string pending_plain(const Pending& p) {
+  std::string out;
+  for (const std::string* part : {&p.client_nonce, &p.server_nonce, &p.continuation.uri, &p.continuation.token,
+                                  &p.expected_sub}) {
+    out += *part;
+    out.push_back('\0');
+  }
+  out += p.continuation.has_wait ? "1" : "0";
+  out.push_back('\0');
+  char wait[64];
+  std::snprintf(wait, sizeof wait, "%.17g", p.continuation.wait);
+  out += wait;
+  return out;
+}
+
+bool pending_from_plain(const std::string& text, Pending& p) {
+  std::vector<std::string> parts;
+  size_t start = 0;
+  for (size_t i = 0; i <= text.size(); i++) {
+    if (i == text.size() || text[i] == '\0') {
+      parts.push_back(text.substr(start, i - start));
+      start = i + 1;
+    }
+  }
+  if (parts.size() != 7) {
+    for (auto& part : parts) tokencache::Wipe(part);
+    return false;
+  }
+  p.client_nonce = parts[0];
+  p.server_nonce = parts[1];
+  p.continuation.uri = parts[2];
+  p.continuation.token = parts[3];
+  p.expected_sub = parts[4];
+  p.continuation.has_wait = parts[5] == "1";
+  p.continuation.wait = std::strtod(parts[6].c_str(), nullptr);
+  for (auto& part : parts) tokencache::Wipe(part);
+  return true;
+}
 
 struct GrantServer {
   std::vector<std::string> interaction_finish;
@@ -119,9 +172,19 @@ struct Client::Impl {
   std::vector<std::string> assertions;
   bool has_jwks = false;
   std::vector<Json> jwks;
-  std::vector<Pending> pending;
+  // The token cache (docs/token-cache.md): a random key and index key made
+  // with the client, held only in memory. Grants in progress are sealed
+  // under key; used finish hashes and revoked continuation URIs are kept as
+  // HMACs under index_key, never as they were.
+  tokencache::SecretKey key = tokencache::SecretKey::Random();
+  tokencache::SecretKey index_key = tokencache::SecretKey::Random();
+  std::vector<HeldPending> pending;
   std::vector<std::string> used;
   std::deque<std::string> revoked;
+
+  std::string index_of(const char* ns, const std::string& value) const {
+    return tokencache::SlotKey(&index_key, ns, value);
+  }
   // Rotation is single-flight per grant (its manage URI and management token). The first caller
   // rotates; a concurrent caller with the same grant waits for that one request and gets its
   // result (or its error). Different grants rotate in parallel. A caller that starts after the
@@ -592,18 +655,31 @@ Pending remember_pending(Client::Impl& impl, const Json& answer, const std::stri
   }
   Cont cont = continuation_of(impl.config, *answer.get("continue"), "continue");
   Pending pending;
-  pending.id = client_nonce;
+  // The id the application keeps (in a cookie, say) is its own random value,
+  // never the client nonce the interaction hash is made from.
+  pending.id = b64url_encode(random_bytes(32));
   pending.client_nonce = client_nonce;
   pending.server_nonce = finish->text;
   pending.continuation = cont;
   pending.created_at = now_ms();
   pending.expected_sub = expected;
+  HeldPending held;
+  held.id_key = impl.index_of(kPendingNs, pending.id);
+  held.created_at = pending.created_at;
+  std::string plain = pending_plain(pending);
+  try {
+    held.sealed = tokencache::Seal(impl.key, "memory", kPendingNs, held.id_key, plain);
+  } catch (const std::exception& e) {
+    tokencache::Wipe(plain);
+    throw Error("protocol", std::string("the grant in progress could not be kept: ") + e.what());
+  }
+  tokencache::Wipe(plain);
   std::lock_guard<std::mutex> lock(impl.mu);
   double cutoff = pending.created_at - impl.config.transaction_ttl_sec * 1000;
-  std::vector<Pending> kept;
-  for (const auto& item : impl.pending)
-    if (item.created_at >= cutoff) kept.push_back(item);
-  kept.push_back(pending);
+  std::vector<HeldPending> kept;
+  for (auto& item : impl.pending)
+    if (item.created_at >= cutoff) kept.push_back(std::move(item));
+  kept.push_back(std::move(held));
   while (kept.size() > 1000) kept.erase(kept.begin());
   impl.pending = std::move(kept);
   return pending;
@@ -615,23 +691,33 @@ Pending remember_pending(Client::Impl& impl, const Json& answer, const std::stri
 // pass the match, so one interaction finish gives exactly one grant.
 Pending take_pending(Client::Impl& impl, const std::string& digest, const std::string& interact_ref,
                      const std::vector<std::string>& allowed, bool use_allow) {
+  std::string used_key = impl.index_of("gnap-finish", digest);
+  std::vector<std::string> allowed_keys;
+  for (const auto& id : allowed) allowed_keys.push_back(impl.index_of(kPendingNs, id));
   std::lock_guard<std::mutex> lock(impl.mu);
   for (const auto& used : impl.used)
-    if (timing_equal(used, digest)) throw Error("validation", "this interaction finish was already used");
+    if (timing_equal(used, used_key)) throw Error("validation", "this interaction finish was already used");
   double now = now_ms();
   for (auto it = impl.pending.begin(); it != impl.pending.end(); ++it) {
-    if (use_allow && !contains_string(allowed, it->id)) continue;
-    std::string expected = interaction_hash(it->client_nonce, it->server_nonce, interact_ref, impl.config.grant_endpoint);
+    if (use_allow && !contains_string(allowed_keys, it->id_key)) continue;
+    std::string plain;
+    Pending candidate;
+    bool opened = tokencache::Open(impl.key, kPendingNs, it->id_key, it->sealed, plain) &&
+                  pending_from_plain(plain, candidate);
+    tokencache::Wipe(plain);
+    if (!opened) continue;
+    std::string expected =
+        interaction_hash(candidate.client_nonce, candidate.server_nonce, interact_ref, impl.config.grant_endpoint);
     if (!timing_equal(digest, expected)) continue;
     if (now - it->created_at > impl.config.transaction_ttl_sec * 1000) {
       impl.pending.erase(it);
       throw Error("validation", "the approval took too long; start again");
     }
-    Pending taken = *it;
+    candidate.created_at = it->created_at;
     impl.pending.erase(it);
-    impl.used.push_back(digest);
+    impl.used.push_back(used_key);
     if (impl.used.size() > 1000) impl.used.erase(impl.used.begin());
-    return taken;
+    return candidate;
   }
   if (use_allow) throw Error("validation", "this finish is not a sign-in this browser started");
   throw Error("validation", "the interaction hash matches no grant in progress");
@@ -915,9 +1001,10 @@ void Client::revoke(const Grant& grant) {
 std::string Client::grant_refusal(const Grant& grant) const {
   if (!grant.subject.present) return "the grant names no subject";
   if (grant.has_continuation) {
+    std::string uri_key = impl_->index_of("gnap-revoked", grant.continuation_uri);
     std::lock_guard<std::mutex> lock(impl_->mu);
     for (const auto& uri : impl_->revoked) {
-      if (uri == grant.continuation_uri) return "the grant was revoked";
+      if (uri == uri_key) return "the grant was revoked";
     }
   }
   if (grant.has_expires_at && grant.expires_at_ms <= now_ms()) return "the grant's access token has expired";
@@ -944,9 +1031,10 @@ iya::pep::Pep* Client::pep() const { return impl_->config.pep ? &*impl_->config.
 
 void Client::remember_revoked(const std::string& continuation_uri) {
   if (continuation_uri.empty()) return;
+  std::string uri_key = impl_->index_of("gnap-revoked", continuation_uri);
   std::lock_guard<std::mutex> lock(impl_->mu);
   if (impl_->revoked.size() >= 10000) impl_->revoked.pop_front();
-  impl_->revoked.push_back(continuation_uri);
+  impl_->revoked.push_back(uri_key);
 }
 
 bool Client::add_subjects() const { return impl_->config.add_subjects; }

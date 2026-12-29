@@ -10,6 +10,7 @@
 #endif
 
 #include <functional>
+#include <iosfwd>
 #include <map>
 #include <memory>
 #include <stdexcept>
@@ -226,6 +227,22 @@ class SignalsReceiver {
   struct Impl;
   std::unique_ptr<Impl> impl_;
 };
+
+// Printing never shows a token, a management or continuation token, or a
+// private key: those members print as <redacted> (<none> when empty).
+std::ostream& operator<<(std::ostream& out, const Grant& grant);
+std::ostream& operator<<(std::ostream& out, const GrantResult& result);
+std::ostream& operator<<(std::ostream& out, const Finished& finished);
+std::ostream& operator<<(std::ostream& out, const KeyMaterial& key);
+std::ostream& operator<<(std::ostream& out, const TlsOpt& tls);
+
+// Opt-in process hardening (docs/token-cache.md); the library never calls it.
+// kHardenNoDumps is prctl(PR_SET_DUMPABLE, 0), kHardenNoCoreFiles is
+// setrlimit(RLIMIT_CORE, 0), kHardenLockKeys locks every cache key made
+// afterwards into memory (mlock). Throws Error("config") naming a step that
+// failed; the others still apply.
+enum HardenFlags : unsigned { kHardenNoDumps = 1, kHardenNoCoreFiles = 2, kHardenLockKeys = 4, kHardenAll = 7 };
+void harden_process(unsigned flags = kHardenAll);
 
 std::string interaction_hash(const std::string& client_nonce, const std::string& server_nonce,
                              const std::string& interact_ref, const std::string& grant_endpoint);
