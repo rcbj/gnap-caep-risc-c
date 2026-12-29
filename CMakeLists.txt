@@ -207,7 +207,7 @@ target_compile_definitions(crypto_table_tests PRIVATE SIG_VECTORS_DIR="${CMAKE_C
   OUTBOUND_VECTORS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/vectors/outbound")
 target_link_libraries(crypto_table_tests PRIVATE iya_gnap OpenSSL::Crypto Threads::Threads)
 foreach(name TestEveryAlgorithmHasOneRow TestEveryIyaRowNamesWhatItWaitsFor TestStandardAndIyaRowsRunInParallel
-        TestNonCanonicalBase64urlIsRefused)
+        TestNonCanonicalBase64urlIsRefused TestPssSaltIsHashLength TestDuplicateMemberNameIsRefused)
   add_test(NAME ${name} COMMAND crypto_table_tests ${name})
   set_tests_properties(${name} PROPERTIES TIMEOUT 300)
 endforeach()

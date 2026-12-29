@@ -61,18 +61,18 @@ The library signs with the one client key in `privateKey`: a PEM private key (`f
 
 ## Which library carries each algorithm
 
-Every algorithm below has one row in `src/crypto_table.cpp`, the only place a provider is chosen. **standard** is a released, widely used library: [libjwt](https://github.com/benmcollins/libjwt) 3.8.0 (MPL-2.0), which verifies JWS (RSA, RSA-PSS, ECDSA and EdDSA). **iya** is this library's own code on OpenSSL 3.5, kept for what no released libjwt carries yet: ML-DSA, SLH-DSA, the composites, the RFC 9864 name `Ed25519`, and every signature the library makes (libjwt 3.8.0 builds the protected header itself and cannot sign an HTTP message signature base, and this library signs headers and bases it builds: `jws`, `jwsd` and `httpsig` key proofs). Moving a row is a one-line change once the release in its last column exists and the vectors in `tests/vectors` pass on it; `crypto_table_tests TestEveryIyaRowNamesWhatItWaitsFor` prints that list.
+Every algorithm below has one row in `src/crypto_table.cpp`, the only place a provider is chosen. **standard** is a released, widely used library: [libjwt](https://github.com/benmcollins/libjwt) 3.8.0 (MPL-2.0), which verifies JWS (RSA PKCS#1 v1.5, ECDSA and EdDSA). **iya** is this library's own code on OpenSSL 3.5, kept for what no released libjwt carries yet: RSASSA-PSS, ML-DSA, SLH-DSA, the composites, the RFC 9864 name `Ed25519`, and every signature the library makes (libjwt 3.8.0 builds the protected header itself and cannot sign an HTTP message signature base, and this library signs headers and bases it builds: `jws`, `jwsd` and `httpsig` key proofs). Moving a row is a one-line change once the release in its last column exists and the vectors in `tests/vectors` pass on it; `crypto_table_tests TestEveryIyaRowNamesWhatItWaitsFor` prints that list.
 
-The rules are this library's whichever provider runs: the key comes from the transmitter's or authorization server's JWKS by `kid`, never from the token; RSA keys of 2048 bits or more; `none` and HMAC are refused before any provider is asked, and so is `crit`; base64url segments are decoded strictly; and claims are checked by this library, never the provider.
+The rules are this library's whichever provider runs: the key comes from the transmitter's or authorization server's JWKS by `kid`, never from the token; RSA keys of 2048 bits or more; `none` and HMAC are refused before any provider is asked, and so is `crit`; base64url segments are decoded strictly; and claims are checked by this library, never the provider. PSS (`PS256`, `PS384`, `PS512`) is verified by this library's code with salt length equal to the hash length. A compact token longer than 1 MiB is refused on every row, before either provider is asked; libjwt's own JSON limits (jansson's) apply in addition on the standard rows only, and this library's JSON parser reads the header and payload on both, refusing a member name that appears twice in one object.
 
 | Algorithm | Use | Provider | Library | Moves to the standard library with |
 |---|---|---|---|---|
 | `RS256` | JWS, verified | standard | libjwt 3.8.0 | — |
 | `RS384` | JWS, verified | standard | libjwt 3.8.0 | — |
 | `RS512` | JWS, verified | standard | libjwt 3.8.0 | — |
-| `PS256` | JWS, verified | standard | libjwt 3.8.0 | — |
-| `PS384` | JWS, verified | standard | libjwt 3.8.0 | — |
-| `PS512` | JWS, verified | standard | libjwt 3.8.0 | — |
+| `PS256` | JWS, verified | iya | OpenSSL | a libjwt release that verifies RSASSA-PSS with the salt length fixed to the hash length (RFC 7518 section 3.5) |
+| `PS384` | JWS, verified | iya | OpenSSL | a libjwt release that verifies RSASSA-PSS with the salt length fixed to the hash length (RFC 7518 section 3.5) |
+| `PS512` | JWS, verified | iya | OpenSSL | a libjwt release that verifies RSASSA-PSS with the salt length fixed to the hash length (RFC 7518 section 3.5) |
 | `ES256` | JWS, verified | standard | libjwt 3.8.0 | — |
 | `ES384` | JWS, verified | standard | libjwt 3.8.0 | — |
 | `ES512` | JWS, verified | standard | libjwt 3.8.0 | — |

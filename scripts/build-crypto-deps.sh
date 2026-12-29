@@ -10,6 +10,12 @@
 #
 #   sh scripts/build-crypto-deps.sh [prefix]     (default /usr/local)
 #
+# OPENSSL_PREFIX=<dir> builds against the OpenSSL installed in <dir> instead
+# of the system's, so that this library, these dependencies and the
+# application link one OpenSSL. A Conan build sets it to the package folder
+# of the openssl/[>=3.5 <4] requirement the recipe resolves
+# (`conan cache path openssl/<version>:<package_id>`).
+#
 # then let CMake find it: PKG_CONFIG_PATH=<prefix>/lib/pkgconfig. The
 # Dockerfile runs this script; a distribution that packages libjwt >= 3.8.0
 # needs nothing from it. It needs a C compiler, cmake, make, pkg-config,
@@ -21,6 +27,15 @@ PREFIX="${1:-/usr/local}"
 LIBJWT_VERSION=3.8.0
 LIBJWT_SHA256=47997a95451017efc17fe7ae1b348fc1afda125eb228bbb6d1c2ee8248ec8c28
 JOBS="${JOBS:-$(nproc 2>/dev/null || echo 2)}"
+OPENSSL_CMAKE=""
+OPENSSL_CONFIGURE="--with-openssl"
+if [ -n "${OPENSSL_PREFIX:-}" ]; then
+  [ -d "$OPENSSL_PREFIX/include/openssl" ] || { echo "build-crypto-deps.sh: no OpenSSL headers in $OPENSSL_PREFIX" >&2; exit 1; }
+  OPENSSL_CMAKE="-DOPENSSL_ROOT_DIR=$OPENSSL_PREFIX"
+  OPENSSL_CONFIGURE="--with-openssl=$OPENSSL_PREFIX"
+  PKG_CONFIG_PATH="$OPENSSL_PREFIX/lib/pkgconfig:$OPENSSL_PREFIX/lib64/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+  export PKG_CONFIG_PATH
+fi
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 cd "$WORK"
@@ -32,7 +47,7 @@ tar -xJf libjwt.tar.xz -C libjwt --strip-components=1
 # library's own code until it is not (src/crypto_table.cpp).
 cmake -S libjwt -B libjwt/build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$PREFIX" \
   -DWITH_OPENSSL=ON -DWITH_GNUTLS=OFF -DWITH_MBEDTLS=OFF -DWITH_LIBCURL=OFF -DWITH_TESTS=OFF -DWITH_ML_DSA=OFF \
-  -DCMAKE_POSITION_INDEPENDENT_CODE=ON
+  -DCMAKE_POSITION_INDEPENDENT_CODE=ON $OPENSSL_CMAKE
 cmake --build libjwt/build -j "$JOBS"
 cmake --install libjwt/build
 if command -v ldconfig >/dev/null 2>&1 && [ "$(id -u)" = 0 ]; then ldconfig; fi

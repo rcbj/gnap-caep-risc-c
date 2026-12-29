@@ -63,7 +63,8 @@ class IyaGnapCaepRiscConan(ConanFile):
         # a requirement here: CMake finds it through pkg-config. Where the
         # system does not package it, scripts/build-crypto-deps.sh builds it,
         # pinned and checksummed, into a prefix; set PKG_CONFIG_PATH to its
-        # lib/pkgconfig. validate() refuses the build when it cannot be found.
+        # lib/pkgconfig. Run it with OPENSSL_PREFIX set to this recipe's resolved
+        # openssl package folder, so every library links the same OpenSSL. validate() refuses the build when it cannot be found.
         self.requires("openssl/[>=3.5 <4]")
 
     def validate(self):

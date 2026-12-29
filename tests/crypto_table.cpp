@@ -10,6 +10,7 @@
 #include "crypto_table.hpp"
 #include "sigalg.hpp"
 #include "signer.hpp"
+#include "jws_forge.hpp"
 #include "sig_vectors_lib.hpp"
 #include "vector_json.hpp"
 
@@ -202,11 +203,57 @@ void TestNonCanonicalBase64urlIsRefused() {
 
 }
 
+// RSASSA-PSS is verified with the salt length equal to the hash length (RFC
+// 7518 section 3.5), MGF1 over the same hash: a signature with no salt, or
+// with the longest salt the key allows, is refused, and one with the hash's
+// length verifies.
+void TestPssSaltIsHashLength() {
+  for (const char* alg : {"PS256", "PS384", "PS512"}) {
+    jws_forge::Key key;
+    jws_forge::make_key(alg, key);
+    std::string header = std::string("{\"alg\":\"") + alg + "\",\"kid\":\"forge\"}";
+    std::string payload = "{\"iss\":\"https://forge.example\",\"jti\":\"pss\"}";
+    Outcome right = verify_set(jws_forge::sign(alg, key, header, payload, RSA_PSS_SALTLEN_DIGEST), key.jwks);
+    check(right.ok, std::string(alg) + " with the salt length equal to the hash length does not verify: " + right.message);
+    check(!verify_set(jws_forge::sign(alg, key, header, payload, 0), key.jwks).ok,
+          std::string(alg) + " with no salt verified");
+    check(!verify_set(jws_forge::sign(alg, key, header, payload, RSA_PSS_SALTLEN_MAX), key.jwks).ok,
+          std::string(alg) + " with the longest salt verified");
+  }
+}
+
+// A member named twice in the header or the payload is refused on a Standard
+// row and on an Iya row, whether or not the second spelling uses an escape;
+// the same token without the duplicate verifies.
+void TestDuplicateMemberNameIsRefused() {
+  check(crypto::is_standard(crypto::Family::JwsVerify, "ES256"), "ES256 is not a Standard row");
+  check(!crypto::is_standard(crypto::Family::JwsVerify, "ML-DSA-44"), "ML-DSA-44 is not an Iya row");
+  for (const char* alg : {"ES256", "ML-DSA-44"}) {
+    jws_forge::Key key;
+    jws_forge::make_key(alg, key);
+    std::string header = std::string("{\"alg\":\"") + alg + "\",\"kid\":\"forge\"}";
+    std::string payload = "{\"iss\":\"https://forge.example\",\"jti\":\"one\"}";
+    Outcome control = verify_set(jws_forge::sign(alg, key, header, payload), key.jwks);
+    check(control.ok, std::string(alg) + ": the token without a duplicate does not verify: " + control.message);
+    for (const std::string& bad : {std::string("{\"iss\":\"https://forge.example\",\"jti\":\"one\",\"jti\":\"two\"}"),
+                                   std::string("{\"iss\":\"https://forge.example\",\"jti\":\"one\",\"j\\u0074i\":\"two\"}"),
+                                   std::string("{\"iss\":\"https://forge.example\",\"x\":{\"jti\":1,\"jti\":2}}")}) {
+      check(!verify_set(jws_forge::sign(alg, key, header, bad), key.jwks).ok,
+            std::string(alg) + ": a payload naming a member twice verified: " + bad);
+    }
+    std::string twice = std::string("{\"alg\":\"") + alg + "\",\"kid\":\"forge\",\"kid\":\"forge\"}";
+    check(!verify_set(jws_forge::sign(alg, key, twice, payload), key.jwks).ok,
+          std::string(alg) + ": a header naming kid twice verified");
+  }
+}
+
 const std::map<std::string, std::function<void()>> kTests = {
     {"TestEveryAlgorithmHasOneRow", TestEveryAlgorithmHasOneRow},
     {"TestEveryIyaRowNamesWhatItWaitsFor", TestEveryIyaRowNamesWhatItWaitsFor},
     {"TestStandardAndIyaRowsRunInParallel", TestStandardAndIyaRowsRunInParallel},
     {"TestNonCanonicalBase64urlIsRefused", TestNonCanonicalBase64urlIsRefused},
+    {"TestPssSaltIsHashLength", TestPssSaltIsHashLength},
+    {"TestDuplicateMemberNameIsRefused", TestDuplicateMemberNameIsRefused},
 };
 
 }  // namespace
