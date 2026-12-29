@@ -216,7 +216,8 @@ set(IYA_GNAP_CONCURRENCY_TESTS
   concurrency_track_untrack_same_person
   concurrency_receiver_shared_state
   concurrency_session_revoked_ends_only_that_person
-  concurrency_poll_versus_stop)
+  concurrency_poll_versus_stop
+  concurrency_account_event_ends_every_session)
 foreach(name ${IYA_GNAP_CONCURRENCY_TESTS})
   add_test(NAME ${name} COMMAND gnap_concurrency_tests ${name})
   set_tests_properties(${name} PROPERTIES TIMEOUT 180)

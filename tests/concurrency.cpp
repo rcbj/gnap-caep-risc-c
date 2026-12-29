@@ -440,6 +440,55 @@ int concurrency_session_revoked_ends_only_that_person() {
   return g_failures ? 1 : 0;
 }
 
+// An account-wide event whose subject is complex {user, session} ends every
+// session of the user, and one naming only a session ends every session of
+// that session's person; session-revoked alone narrows to the session.
+int concurrency_account_event_ends_every_session() {
+  harness_tx_start();
+  Ended ended;
+  auto receiver = receiver_for(ended);
+  receiver->start();
+  std::string iss = harness_tx_base();
+  std::string user = "{\"format\":\"iss_sub\",\"iss\":\"" + iss + "\",\"sub\":\"cara\"}";
+  std::string session = "{\"format\":\"opaque\",\"id\":\"IDP-1\"}";
+  std::string with_user = "{\"format\":\"complex\",\"user\":" + user + ",\"session\":" + session + "}";
+  std::string only_session = "{\"format\":\"complex\",\"session\":" + session + "}";
+  auto run = [&](const char* event, const std::string& subject) {
+    together(3, [&](int i) {
+      if (i == 0) receiver->track("cara-1", "cara", "", "IDP-1");
+      else if (i == 1) receiver->track("cara-2", "cara", "", "IDP-2");
+      else receiver->track("dan-1", "dan", "", "IDP-3");
+    });
+    {
+      std::lock_guard<std::mutex> lock(ended.mu);
+      ended.ids.clear();
+    }
+    char jti[64];
+    harness_tx_deliver(event, subject.c_str(), 0, jti, sizeof(jti));
+    together(3, [&](int) { receiver->poll_once(); });
+    receiver->poll_once();
+    std::set<std::string> got;
+    {
+      std::lock_guard<std::mutex> lock(ended.mu);
+      got.insert(ended.ids.begin(), ended.ids.end());
+    }
+    receiver->untrack("cara-1");
+    receiver->untrack("cara-2");
+    receiver->untrack("dan-1");
+    return got;
+  };
+  std::set<std::string> both = {"cara-1", "cara-2"};
+  for (int round = 0; round < 3; round++) {
+    for (const char* event : {iya::gnap::kEventAccountDisabled, iya::gnap::kEventCredentialCompromise}) {
+      CHECK(run(event, with_user) == both);
+      CHECK(run(event, only_session) == both);
+    }
+    CHECK(run(iya::gnap::kEventSessionRevoked, with_user) == std::set<std::string>{"cara-1"});
+  }
+  receiver->stop();
+  return g_failures ? 1 : 0;
+}
+
 // Polls racing stop() and start(): no crash, no deadlock, and the receiver polls again after.
 int concurrency_poll_versus_stop() {
   harness_tx_start();
@@ -676,6 +725,7 @@ int main(int argc, char** argv) {
     else if (name == "concurrency_receiver_shared_state") rc = concurrency_receiver_shared_state();
     else if (name == "concurrency_session_revoked_ends_only_that_person") rc = concurrency_session_revoked_ends_only_that_person();
     else if (name == "concurrency_poll_versus_stop") rc = concurrency_poll_versus_stop();
+    else if (name == "concurrency_account_event_ends_every_session") rc = concurrency_account_event_ends_every_session();
     else if (name == "concurrency_demo_many_browsers") rc = concurrency_demo_many_browsers(argc > 2 ? argv[2] : nullptr);
   } catch (const std::exception& err) {
     std::fprintf(stderr, "%s: %s\n", name.c_str(), err.what());
