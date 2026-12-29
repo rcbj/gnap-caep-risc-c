@@ -172,7 +172,7 @@ int tc_pending_id_is_random() {
   std::string last;
   for (int round = 0; round < 5; round++) {
     Started s = start_sign_in(client, "ada");
-    CHECK(harness_last_post_gnap_body().find(s.pending) == std::string::npos);
+    CHECK(std::string(harness_last_post_gnap_body()).find(s.pending) == std::string::npos);
     CHECK(s.pending.size() >= 40);
     CHECK(s.pending != last);
     last = s.pending;
