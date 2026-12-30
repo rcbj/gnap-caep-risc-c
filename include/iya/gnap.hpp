@@ -67,7 +67,8 @@ struct Subject {
   std::string iss;
   bool has_uid = false;
   std::string uid;
-  // The email claim, only when email_verified is true; empty otherwise.
+  // The email claim, only when email_verified is the boolean true; empty
+  // otherwise.
   std::string email;
   std::string name;
   std::string sid;
