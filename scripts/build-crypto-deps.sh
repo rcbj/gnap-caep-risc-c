@@ -35,6 +35,9 @@ if command -v sha256sum >/dev/null 2>&1; then SHA256SUM="sha256sum"; else SHA256
 OPENSSL_CMAKE=""
 OPENSSL_RPATH=""
 if [ -n "${OPENSSL_PREFIX:-}" ]; then
+  case "$OPENSSL_PREFIX" in
+    *[[:space:]]*) echo "build-crypto-deps.sh: OPENSSL_PREFIX must not contain white space" >&2; exit 1 ;;
+  esac
   [ -d "$OPENSSL_PREFIX/include/openssl" ] || { echo "build-crypto-deps.sh: no OpenSSL headers in $OPENSSL_PREFIX" >&2; exit 1; }
   OPENSSL_CMAKE="-DOPENSSL_ROOT_DIR=$OPENSSL_PREFIX"
   # The built library finds that OpenSSL at run time through an rpath, so
