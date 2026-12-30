@@ -220,9 +220,7 @@ Subject person_from_value(const Json& doc, const std::string& issuer, const std:
   // server has not verified names nobody, and a Shared Signals event that
   // names an address must not reach a session through it.
   const Json* email_verified = claims.get("email_verified");
-  bool verified_email = email_verified != nullptr &&
-                        ((email_verified->type == Type::Bool && email_verified->b) ||
-                         (email_verified->type == Type::String && email_verified->text == "true"));
+  bool verified_email = email_verified != nullptr && email_verified->type == Type::Bool && email_verified->b;
   if (const Json* email = claims.get("email");
       verified_email && email != nullptr && email->type == Type::String)
     person.email = email->text;

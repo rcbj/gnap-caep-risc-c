@@ -179,6 +179,9 @@ int subject_unverified_email_is_not_taken() {
   iya::gnap::Grant two = client.finish_redirect(unverified.query, {unverified.pending}).grant;
   CHECK(two.subject.present && two.subject.sub == "unverified-ve");
   CHECK(two.subject.email.empty());
+  Started as_string = start_sign_in(client, "strverified-ve");
+  iya::gnap::Grant three = client.finish_redirect(as_string.query, {as_string.pending}).grant;
+  CHECK(three.subject.present && three.subject.email.empty());
   return g_failures ? 1 : 0;
 }
 
