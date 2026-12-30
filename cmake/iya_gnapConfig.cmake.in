@@ -5,6 +5,9 @@
 include(CMakeFindDependencyMacro)
 find_dependency(OpenSSL 3.5)
 find_dependency(Threads)
+# libjwt (a static library carries it as a link dependency).
+find_dependency(PkgConfig)
+pkg_check_modules(IYA_LIBJWT REQUIRED IMPORTED_TARGET libjwt>=3.8.0)
 # Only a build with the embedded PEP (IYA_GNAP_PEP) links iya_pep.
 if(@IYA_GNAP_HAS_PEP@)
   find_dependency(iya_pep)

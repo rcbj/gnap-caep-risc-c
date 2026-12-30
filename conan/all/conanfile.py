@@ -1,9 +1,12 @@
 import os
+import shutil
+import subprocess
 
 from conan import ConanFile
 from conan.errors import ConanInvalidConfiguration
 from conan.tools.build import check_min_cppstd, stdcpp_library
 from conan.tools.cmake import CMake, CMakeDeps, CMakeToolchain, cmake_layout
+from conan.tools.scm import Version
 from conan.tools.files import copy, get, rmdir
 
 required_conan_version = ">=2.1"
@@ -37,6 +40,12 @@ class IyaGnapCaepRiscConan(ConanFile):
         cmake_layout(self, src_folder="src")
 
     def requirements(self):
+        # libjwt >= 3.8.0 is not in ConanCenter at that version, so it is not
+        # a requirement here: CMake finds it through pkg-config. Where the
+        # system does not package it, scripts/build-crypto-deps.sh builds it,
+        # pinned and checksummed, into a prefix; set PKG_CONFIG_PATH to its
+        # lib/pkgconfig. Run it with OPENSSL_PREFIX set to this recipe's resolved
+        # openssl package folder, so every library links the same OpenSSL. validate() refuses the build when it cannot be found.
         self.requires("openssl/[>=3.5 <4]")
 
     def validate(self):
@@ -44,6 +53,12 @@ class IyaGnapCaepRiscConan(ConanFile):
         # POSIX sockets and threads; the library has not been ported to Windows.
         if self.settings.os == "Windows":
             raise ConanInvalidConfiguration(f"{self.ref} does not support Windows yet")
+        # From 0.5.0 on, libjwt carries the standard JOSE rows.
+        if Version(self.version) >= "0.5.0" and (shutil.which("pkg-config") is None or subprocess.run(
+                ["pkg-config", "--atleast-version=3.8.0", "libjwt"]).returncode != 0):
+            raise ConanInvalidConfiguration(
+                f"{self.ref} needs libjwt >= 3.8.0 through pkg-config; "
+                "scripts/build-crypto-deps.sh in the source tree builds it")
 
     def build_requirements(self):
         self.tool_requires("cmake/[>=3.16 <4]")

@@ -774,6 +774,8 @@ struct Demo {
       std::lock_guard<std::mutex> lock(session_mu);
       rx = receiver.get();
     }
+    // person.email is set only when the server verified it, so an
+    // unverified address is never tracked.
     if (rx != nullptr) rx->track(tracked_id(grant), person.sub, person.email, person.sid);
   }
 

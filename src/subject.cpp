@@ -216,7 +216,14 @@ Subject person_from_value(const Json& doc, const std::string& issuer, const std:
       else person.uid = decoded;
     }
   }
-  if (const Json* email = claims.get("email"); email != nullptr && email->type == Type::String) person.email = email->text;
+  // The email claim only when email_verified is true: an address the
+  // server has not verified names nobody, and a Shared Signals event that
+  // names an address must not reach a session through it.
+  const Json* email_verified = claims.get("email_verified");
+  bool verified_email = email_verified != nullptr && email_verified->type == Type::Bool && email_verified->b;
+  if (const Json* email = claims.get("email");
+      verified_email && email != nullptr && email->type == Type::String)
+    person.email = email->text;
   if (const Json* name = claims.get("name"); name != nullptr && name->type == Type::String) person.name = name->text;
   if (const Json* sid = claims.get("sid"); sid != nullptr && sid->type == Type::String) person.sid = sid->text;
   else if (const Json* sid = claims.get("session_id"); sid != nullptr && sid->type == Type::String) person.sid = sid->text;

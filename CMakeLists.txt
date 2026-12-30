@@ -35,6 +35,11 @@ include(CMakePackageConfigHelpers)
 # 3.5: ML-DSA, SLH-DSA and the message signature API (src/sigalg.cpp).
 find_package(OpenSSL 3.5 REQUIRED)
 find_package(Threads REQUIRED)
+# libjwt, the standard JOSE library (src/crypto_table.cpp says which algorithm
+# it carries), found through pkg-config; scripts/build-crypto-deps.sh builds it
+# where the system has no libjwt 3.8.0 or later.
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(IYA_LIBJWT REQUIRED IMPORTED_TARGET libjwt>=3.8.0)
 
 # The embedded PEP is iya-pep-c at this commit, never a branch. A fetch that
 # fails is left failed.
@@ -59,11 +64,15 @@ add_library(iya_gnap
   src/codec.cpp
   src/crypto.cpp
   src/sigalg.cpp
+  src/crypto_table.cpp
+  src/jose_std.cpp
   src/signer.cpp
   src/http.cpp
   src/config.cpp
   src/subject.cpp
   src/client.cpp
+  src/token_cache.cpp
+  src/token_safety.cpp
   src/receiver.cpp
   src/pep.cpp
   src/c_api.cpp)
@@ -73,7 +82,8 @@ target_include_directories(iya_gnap
          $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/generated/include>
          $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
   PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(iya_gnap PUBLIC OpenSSL::SSL OpenSSL::Crypto Threads::Threads)
+target_link_libraries(iya_gnap PUBLIC OpenSSL::SSL OpenSSL::Crypto Threads::Threads
+  PRIVATE PkgConfig::IYA_LIBJWT)
 if(IYA_GNAP_PEP)
   # INSTALL_INTERFACE names the imported target. iya_pep stays in its own export set,
   # which find_dependency(iya_pep) loads before this package's targets.
@@ -188,6 +198,19 @@ foreach(name
   add_test(NAME ${name} COMMAND gnap_outbound ${name})
 endforeach()
 
+# The algorithm table (src/crypto_table.cpp): a row for every algorithm, what
+# each Iya row waits for, both providers at once from a barrier, and strict
+# base64url.
+add_executable(crypto_table_tests tests/crypto_table.cpp)
+target_include_directories(crypto_table_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/tests ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_compile_definitions(crypto_table_tests PRIVATE SIG_VECTORS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/vectors"
+  OUTBOUND_VECTORS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/vectors/outbound")
+target_link_libraries(crypto_table_tests PRIVATE iya_gnap OpenSSL::Crypto Threads::Threads)
+foreach(name TestEveryAlgorithmHasOneRow TestEveryIyaRowNamesWhatItWaitsFor TestStandardAndIyaRowsRunInParallel
+        TestNonCanonicalBase64urlIsRefused TestPssSaltIsHashLength TestDuplicateMemberNameIsRefused)
+  add_test(NAME ${name} COMMAND crypto_table_tests ${name})
+  set_tests_properties(${name} PROPERTIES TIMEOUT 300)
+endforeach()
 add_executable(gnap_sig_vectors tests/sig_vectors.cpp)
 target_include_directories(gnap_sig_vectors PRIVATE tests src include)
 target_compile_definitions(gnap_sig_vectors PRIVATE SIG_VECTORS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/vectors")
@@ -210,16 +233,28 @@ target_link_libraries(gnap_concurrency_tests PRIVATE iya_gnap Threads::Threads)
 set(IYA_GNAP_CONCURRENCY_TESTS
   concurrency_one_finish_one_grant
   concurrency_many_users_sign_in
+  subject_unverified_email_is_not_taken
   concurrency_rotate_single_flight
   concurrency_track_untrack_same_person
   concurrency_receiver_shared_state
   concurrency_session_revoked_ends_only_that_person
-  concurrency_poll_versus_stop)
+  concurrency_poll_versus_stop
+  concurrency_account_event_ends_every_session)
 foreach(name ${IYA_GNAP_CONCURRENCY_TESTS})
   add_test(NAME ${name} COMMAND gnap_concurrency_tests ${name})
   set_tests_properties(${name} PROPERTIES TIMEOUT 180)
 endforeach()
 # The demo, started as its own process against the stubs, with several cookie jars.
+# The client's cache of grants in progress (tests/token_cache.cpp, docs/token-cache.md).
+add_executable(gnap_token_cache_tests tests/token_cache.cpp tests/harness.cpp)
+target_include_directories(gnap_token_cache_tests PRIVATE tests src include)
+target_link_libraries(gnap_token_cache_tests PRIVATE iya_gnap Threads::Threads)
+foreach(name tc_envelope tc_pending_id_is_random
+  tc_push_finish_sealed tc_revoked_is_remembered tc_redaction tc_hardening
+        tc_concurrency_sealed_pending)
+  add_test(NAME ${name} COMMAND gnap_token_cache_tests ${name})
+  set_tests_properties(${name} PROPERTIES TIMEOUT 120)
+endforeach()
 add_test(NAME concurrency_demo_many_browsers COMMAND gnap_concurrency_tests concurrency_demo_many_browsers $<TARGET_FILE:gnap-demo>)
 set_tests_properties(concurrency_demo_many_browsers PROPERTIES TIMEOUT 180)
 if(IYA_GNAP_PEP)

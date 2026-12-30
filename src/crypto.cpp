@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "crypto.hpp"
+#include "json_names.hpp"
 
 #include "codec.hpp"
 #include "sigalg.hpp"
@@ -449,6 +450,9 @@ JwsParts verify_jws_with_keys(const std::string& token, const std::vector<Json>&
     throw Error("signature", "the token's header or payload is not JSON");
   }
   if (payload.type != Type::Object) throw Error("signature", "the token's payload is not a JSON object");
+  if (json_names::has_duplicate(std::string(reinterpret_cast<const char*>(header_raw.data()), header_raw.size())) ||
+      json_names::has_duplicate(std::string(reinterpret_cast<const char*>(payload_raw.data()), payload_raw.size())))
+    throw Error("signature", "the token's header or payload names a member twice");
   std::string alg = jstr_key(header, "alg");
   std::string kty = sigalg::jws_kty(alg);
   if (kty.empty()) {
