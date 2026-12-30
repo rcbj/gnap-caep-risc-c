@@ -73,7 +73,7 @@ void iya_gnap_result_free(iya_gnap_result *result);
 const char *iya_gnap_grant_access_token(const iya_gnap_grant *grant);
 int iya_gnap_grant_bearer(const iya_gnap_grant *grant);
 const char *iya_gnap_grant_subject_sub(const iya_gnap_grant *grant);
-/* The email claim, only when email_verified is true; "" otherwise. */
+/* The email claim, only when email_verified is the boolean true; "" otherwise. */
 const char *iya_gnap_grant_subject_email(const iya_gnap_grant *grant);
 const char *iya_gnap_grant_subject_sid(const iya_gnap_grant *grant);
 const char *iya_gnap_grant_subject_name(const iya_gnap_grant *grant);
