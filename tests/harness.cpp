@@ -330,6 +330,7 @@ std::string id_token(Auth* state, const std::string& aud, const std::string& sub
   Json payload = Json::object();
   payload.set("aud", Json::str(aud));
   payload.set("email", Json::str(sub + "@example.com"));
+  payload.set("email_verified", Json::boolean(sub.find("unverified") == std::string::npos));
   payload.set("exp", Json::integer(now + 600));
   payload.set("iat", Json::integer(now));
   payload.set("iss", Json::str(state->base));

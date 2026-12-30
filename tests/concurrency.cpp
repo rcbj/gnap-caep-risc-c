@@ -167,6 +167,21 @@ int concurrency_one_finish_one_grant() {
   return g_failures ? 1 : 0;
 }
 
+// An email is matched only when verified: a sign-in whose email the server
+// did not verify has no email, so it is never tracked by it.
+int subject_unverified_email_is_not_taken() {
+  harness_auth_start();
+  auto client = open_client();
+  Started verified = start_sign_in(client, "user-ve");
+  iya::gnap::Grant one = client.finish_redirect(verified.query, {verified.pending}).grant;
+  CHECK(one.subject.email == "user-ve@example.com");
+  Started unverified = start_sign_in(client, "unverified-ve");
+  iya::gnap::Grant two = client.finish_redirect(unverified.query, {unverified.pending}).grant;
+  CHECK(two.subject.present && two.subject.sub == "unverified-ve");
+  CHECK(two.subject.email.empty());
+  return g_failures ? 1 : 0;
+}
+
 // Many people sign in at once through one client: each ends with their own grant and subject.
 int concurrency_many_users_sign_in() {
   harness_auth_start();
@@ -720,6 +735,7 @@ int main(int argc, char** argv) {
   try {
     if (name == "concurrency_one_finish_one_grant") rc = concurrency_one_finish_one_grant();
     else if (name == "concurrency_many_users_sign_in") rc = concurrency_many_users_sign_in();
+    else if (name == "subject_unverified_email_is_not_taken") rc = subject_unverified_email_is_not_taken();
     else if (name == "concurrency_rotate_single_flight") rc = concurrency_rotate_single_flight();
     else if (name == "concurrency_track_untrack_same_person") rc = concurrency_track_untrack_same_person();
     else if (name == "concurrency_receiver_shared_state") rc = concurrency_receiver_shared_state();
