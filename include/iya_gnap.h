@@ -73,6 +73,7 @@ void iya_gnap_result_free(iya_gnap_result *result);
 const char *iya_gnap_grant_access_token(const iya_gnap_grant *grant);
 int iya_gnap_grant_bearer(const iya_gnap_grant *grant);
 const char *iya_gnap_grant_subject_sub(const iya_gnap_grant *grant);
+/* The email claim, only when email_verified is true; "" otherwise. */
 const char *iya_gnap_grant_subject_email(const iya_gnap_grant *grant);
 const char *iya_gnap_grant_subject_sid(const iya_gnap_grant *grant);
 const char *iya_gnap_grant_subject_name(const iya_gnap_grant *grant);
@@ -123,6 +124,8 @@ int iya_gnap_receiver_set_on_unauthorized(iya_gnap_receiver *receiver, iya_gnap_
 int iya_gnap_receiver_start(iya_gnap_receiver *receiver, iya_gnap_error *err);
 void iya_gnap_receiver_stop(iya_gnap_receiver *receiver);
 int iya_gnap_receiver_poll(iya_gnap_receiver *receiver, iya_gnap_error *err);
+/* email: a verified address only (iya_gnap_grant_subject_email gives one),
+   or NULL; an event that names an address ends the sessions tracked with it. */
 int iya_gnap_receiver_track(iya_gnap_receiver *receiver, const char *local_id, const char *person, const char *email,
                             const char *idp_session, iya_gnap_error *err);
 int iya_gnap_receiver_verify(iya_gnap_receiver *receiver, const char *state, iya_gnap_error *err);

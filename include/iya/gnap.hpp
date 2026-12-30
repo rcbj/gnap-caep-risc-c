@@ -67,6 +67,7 @@ struct Subject {
   std::string iss;
   bool has_uid = false;
   std::string uid;
+  // The email claim, only when email_verified is true; empty otherwise.
   std::string email;
   std::string name;
   std::string sid;
@@ -204,6 +205,8 @@ class SignalsReceiver {
   void start();
   void stop();
   bool poll_once();
+  // email: a verified address only (Subject::email is one), or empty; an
+  // event that names an address ends the sessions tracked with it.
   void track(const std::string& local_id, const std::string& person, const std::string& email,
              const std::string& idp_session);
   void untrack(const std::string& local_id);

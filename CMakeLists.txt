@@ -233,6 +233,7 @@ target_link_libraries(gnap_concurrency_tests PRIVATE iya_gnap Threads::Threads)
 set(IYA_GNAP_CONCURRENCY_TESTS
   concurrency_one_finish_one_grant
   concurrency_many_users_sign_in
+  subject_unverified_email_is_not_taken
   concurrency_rotate_single_flight
   concurrency_track_untrack_same_person
   concurrency_receiver_shared_state
