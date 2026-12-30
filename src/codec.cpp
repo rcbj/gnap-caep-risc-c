@@ -73,6 +73,10 @@ bool decode_b64(const std::string& in, std::vector<unsigned char>& out, bool url
       out.push_back(static_cast<unsigned char>((value >> bits) & 0xFF));
     }
   }
+  // Strict decoding also needs the unused low bits of a last partial block to
+  // be zero (RFC 4648 section 3.5; RFC 7515 section 2), so a value has one
+  // spelling.
+  if (strict && bits > 0 && (value & ((1u << bits) - 1)) != 0) return false;
   return true;
 }
 

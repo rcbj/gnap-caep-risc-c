@@ -10,6 +10,7 @@
 // known_defect rcbj/iya-sts#2709.
 
 #include "codec.hpp"
+#include "crypto_table.hpp"
 #include "crypto.hpp"
 #include "full.hpp"
 #include "json.hpp"
@@ -18,8 +19,11 @@
 #include "url.hpp"
 #include "util.hpp"
 
+#include <openssl/bn.h>
+#include <openssl/ec.h>
 #include <openssl/evp.h>
 #include <openssl/pem.h>
+#include <openssl/rsa.h>
 
 #include <cstdlib>
 #include <ctime>
@@ -90,6 +94,53 @@ bool verifies(const ClientKey& key, const std::string& input, const std::vector<
     std::cerr << key.alg << ": " << e.what() << "\n";
     return false;
   }
+}
+
+// An HTTP message signature (RFC 9421) is over a signature base, and a jwsd
+// proof's payload is the hash of the body: neither is a JWS with a JSON
+// payload, which is what sigalg::verify_jws's standard provider verifies. So
+// a classic algorithm's signature over them is checked here with OpenSSL
+// against the signer's own public key: RSA PKCS#1 v1.5 or PSS (salt the hash
+// length), ECDSA r||s, EdDSA. The post-quantum ones go through
+// sigalg::verify_jws, whose Iya code verifies any octets.
+bool signature_verifies(const ClientKey& key, const std::string& base, const std::vector<unsigned char>& sig) {
+  const std::string& alg = key.alg;
+  if (!crypto::is_standard(crypto::Family::JwsVerify, alg)) return verifies(key, base, sig);
+  EVP_PKEY* pkey = key.signer ? key.signer->pkey() : nullptr;
+  if (pkey == nullptr) return false;
+  const EVP_MD* md = nullptr;
+  if (alg != "EdDSA") {
+    std::string bits = alg.substr(2, 3);
+    md = bits == "256" ? EVP_sha256() : bits == "384" ? EVP_sha384() : EVP_sha512();
+  }
+  std::vector<unsigned char> der;
+  const unsigned char* s = sig.data();
+  size_t s_len = sig.size();
+  if (alg[0] == 'E' && alg != "EdDSA") {
+    size_t half = sig.size() / 2;
+    BIGNUM* r = BN_bin2bn(sig.data(), static_cast<int>(half), nullptr);
+    BIGNUM* t = BN_bin2bn(sig.data() + half, static_cast<int>(half), nullptr);
+    ECDSA_SIG* es = ECDSA_SIG_new();
+    ECDSA_SIG_set0(es, r, t);
+    unsigned char* out = nullptr;
+    int n = i2d_ECDSA_SIG(es, &out);
+    ECDSA_SIG_free(es);
+    if (n <= 0) return false;
+    der.assign(out, out + n);
+    OPENSSL_free(out);
+    s = der.data();
+    s_len = der.size();
+  }
+  EVP_MD_CTX* ctx = EVP_MD_CTX_new();
+  EVP_PKEY_CTX* pctx = nullptr;
+  bool ok = EVP_DigestVerifyInit(ctx, &pctx, md, nullptr, pkey) == 1;
+  if (ok && alg[0] == 'P') {
+    ok = EVP_PKEY_CTX_set_rsa_padding(pctx, RSA_PKCS1_PSS_PADDING) == 1 &&
+         EVP_PKEY_CTX_set_rsa_pss_saltlen(pctx, RSA_PSS_SALTLEN_DIGEST) == 1;
+  }
+  ok = ok && EVP_DigestVerify(ctx, s, s_len, reinterpret_cast<const unsigned char*>(base.data()), base.size()) == 1;
+  EVP_MD_CTX_free(ctx);
+  return ok;
 }
 
 std::vector<unsigned char> b64url(const std::string& text) {
@@ -176,7 +227,7 @@ void TestEveryAlgorithmSignsHttpsig() {
       std::string sig = h.at("signature");
       std::vector<unsigned char> raw;
       b64std_decode(sig.substr(6, sig.size() - 7), raw);
-      check(verifies(*key, httpsig_base(h, body), raw), alg + ": the httpsig signature does not verify");
+      check(signature_verifies(*key, httpsig_base(h, body), raw), alg + ": the httpsig signature does not verify");
       std::map<std::string, std::string> sent = h;
       sent["content-type"] = "application/json";
       write_artifact("httpsig", *key, sent, body);
@@ -200,7 +251,7 @@ void TestEveryAlgorithmSignsJwsd() {
                 jstr_key(header, "kid") == key->kid && jstr_key(header, "uri") == kTarget,
             alg + ": jwsd header " + header.dump());
       check(jws.substr(first + 1, second - first - 1) == b64url_encode(sha256_bytes(body)), alg + ": jwsd payload");
-      check(verifies(*key, jws.substr(0, second), b64url(jws.substr(second + 1))), alg + ": the jwsd signature does not verify");
+      check(signature_verifies(*key, jws.substr(0, second), b64url(jws.substr(second + 1))), alg + ": the jwsd signature does not verify");
       write_artifact("jwsd", *key, {{"content-type", "application/json"}, {"detached-jws", jws}}, body);
     } catch (const std::exception& e) {
       check(false, alg + " jwsd: " + e.what());

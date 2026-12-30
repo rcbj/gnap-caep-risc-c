@@ -43,6 +43,7 @@
 #include <cstring>
 #include <fstream>
 #include <sstream>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -175,7 +176,12 @@ class TlsServer {
   }
 
   int port() const { return port_; }
-  std::string client_pem() const { return client_pem_; }
+  std::string client_pem() const {
+    // Written by the server thread; the socket orders it for the client, but
+    // ThreadSanitizer does not see a socket as synchronisation.
+    std::lock_guard<std::mutex> lock(mu_);
+    return client_pem_;
+  }
 
  private:
   void loop() {
@@ -196,7 +202,9 @@ class TlsServer {
     if (SSL_accept(ssl) == 1) {
       X509* peer = SSL_get1_peer_certificate(ssl);
       if (peer != nullptr) {
-        client_pem_ = pem_of(peer);
+        std::string pem = pem_of(peer);
+        std::lock_guard<std::mutex> lock(mu_);
+        client_pem_ = pem;
         X509_free(peer);
       }
       std::string request;
@@ -234,6 +242,7 @@ class TlsServer {
   std::string published_;
   bool publish_ = false;
   std::atomic<bool> stop_{false};
+  mutable std::mutex mu_;
   std::string client_pem_;
   std::thread thread_;
 };
