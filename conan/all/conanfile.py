@@ -53,8 +53,8 @@ class IyaGnapCaepRiscConan(ConanFile):
         # POSIX sockets and threads; the library has not been ported to Windows.
         if self.settings.os == "Windows":
             raise ConanInvalidConfiguration(f"{self.ref} does not support Windows yet")
-        # From 0.6.0 on, libjwt carries the standard JOSE rows.
-        if Version(self.version) >= "0.6.0" and (shutil.which("pkg-config") is None or subprocess.run(
+        # From 0.5.0 on, libjwt carries the standard JOSE rows.
+        if Version(self.version) >= "0.5.0" and (shutil.which("pkg-config") is None or subprocess.run(
                 ["pkg-config", "--atleast-version=3.8.0", "libjwt"]).returncode != 0):
             raise ConanInvalidConfiguration(
                 f"{self.ref} needs libjwt >= 3.8.0 through pkg-config; "
